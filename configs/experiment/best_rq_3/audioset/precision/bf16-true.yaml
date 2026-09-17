@@ -1,0 +1,10 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_3/audioset/default
+  - _self_
+
+tags: ["audioset", "best-rq-3", "bf16", "cluster GPU"]
+
+trainer:
+  precision: bf16-true

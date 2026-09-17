@@ -1,0 +1,24 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/best
+  - _self_
+
+tags: ["audioset", "best-rq-2", "best", "singleGPU", "128bs", "fp32"]
+
+experiment_batch_size: 128
+experiment_num_workers: 12
+
+trainer:
+  precision: 32-true
+  accumulate_grad_batches: 2
+
+model:
+  optimizer:
+    fused: true
+
+data:
+  return_keys: ["waveform"]
+  worker_torch_num_threads: 1
+  shuffle_mode: block
+  shuffle_block_size: 1024

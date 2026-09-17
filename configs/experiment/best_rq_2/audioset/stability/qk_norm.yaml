@@ -1,0 +1,16 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/audioset/default
+  - _self_
+
+tags: ["audioset", "best-rq-2", "qk-norm", "cluster GPU"]
+
+model:
+  net:
+    encoder:
+      qk_norm: true
+      qk_norm_type: "layernorm" # choices: "layernorm", "rmsnorm"
+    predictor:
+      qk_norm: true
+      qk_norm_type: "layernorm" # choices: "layernorm", "rmsnorm"

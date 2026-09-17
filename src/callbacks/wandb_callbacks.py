@@ -11,12 +11,17 @@ class WandbOfflineCheckpointCallback(Callback):
     This callback manually calls experiment.save() on the checkpoint directory.
     """
 
-    def __init__(self, save_dir: str = None):
+    def __init__(
+        self, save_dir: str | None = None, save_on_train_epoch_end: bool = True
+    ) -> None:
         self.save_dir = save_dir
         self.best_model_path = None
+        self.save_on_train_epoch_end = save_on_train_epoch_end
 
     @rank_zero_only
     def on_train_epoch_end(self, trainer, pl_module):
+        if not self.save_on_train_epoch_end:
+            return
         # Check if we have a wandb logger
         if trainer.logger and isinstance(trainer.logger, WandbLogger):
             # If checkpoint callback exists

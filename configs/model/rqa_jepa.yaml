@@ -12,7 +12,8 @@ ema_decay: 0.996
 ema_end_decay: 1.0
 ema_anneal_end_step: null
 
-spectrogram_adjustment_mode: truncate
+spectrogram_adjustment_mode: truncate # choices: "pad", "truncate"
+compile: false
 
 jepa_criterion:
   _target_: torch.nn.MSELoss
@@ -50,6 +51,7 @@ net:
     input_size: [128, 256]
     patch_size: [16, 16]
     mask_ratio: [0.4, 0.6]
+    noise_type: white # choices: "white", "blue", "red", "perlin", "clustered"
 
   encoder:
     embed_dim: 768
@@ -61,7 +63,8 @@ net:
     attn_drop_rate: 0.0
     drop_path_rate: 0.1
     num_patches: 128
-    pos_embed_type: "sincos"
+    pos_embed_type: "sincos" # choices: "rope", "sincos", "learnable"
+    rope_mode: "auto" # choices: "auto", "1d", "2d"; used when pos_embed_type is "rope"
 
   predictor:
     embed_dim: 768
@@ -73,4 +76,5 @@ net:
     attn_drop_rate: 0.0
     drop_path_rate: 0.0
     num_patches: 128
-    pos_embed_type: "sincos"
+    pos_embed_type: "sincos" # choices: "rope", "sincos", "learnable"
+    rope_mode: "auto" # choices: "auto", "1d", "2d"; used when pos_embed_type is "rope"

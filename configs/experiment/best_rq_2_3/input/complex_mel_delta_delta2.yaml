@@ -1,0 +1,33 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_3/input/complex_mel_delta
+  - _self_
+
+tags:
+  [
+    "audioset",
+    "best-rq-2.3",
+    "hmlp",
+    "mask-0.8",
+    "bf16",
+    "all-token-targets",
+    "distance-weighted-context",
+    "complex-mel",
+    "delta",
+    "delta-delta",
+    "6-channel",
+    "fitted-kmeans",
+    "cluster GPU",
+  ]
+
+run_name_prefix: best-rq-2-3-hmlp-complex-mel-delta-delta2
+
+model:
+  quantizer:
+    artifact_path: ${oc.env:BEST_RQ23_COMPLEX_MEL_DELTA_DELTA2_KMEANS_ARTIFACT,${paths.root_dir}/artifacts/codebooks/audioset_best_rq23_128x512_128x4_complex_mel_delta_delta2_6ch_kmeans_2m.pt}
+  net:
+    spectrogram:
+      add_delta_delta: true
+    patch_embed:
+      in_chans: 6

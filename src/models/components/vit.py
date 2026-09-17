@@ -1,58 +1,29 @@
+from collections.abc import Mapping
+from typing import Any, Optional, Tuple
+
 import torch
 import torch.nn as nn
-from timm.layers import Mlp, build_sincos2d_pos_embed, DropPath
-from src.models.components.rope import RoPEAttention, RotaryEmbedding2D
-from typing import Optional, Tuple
+from timm.layers import build_sincos2d_pos_embed
+
+from src.models.components.rope import RotaryEmbedding1D
+from src.models.components.rope import RotaryEmbedding2D
+from src.models.components.transformer import build_norm_layer
+from src.models.components.transformer import FullAttentionResidual
+from src.models.components.transformer import RoPEBlock
 
 
-class RoPEBlock(nn.Module):
-    """
-    Transformer Block with RoPE support.
-    """
-
-    def __init__(
-        self,
-        dim: int,
-        num_heads: int,
-        mlp_ratio: float = 4.0,
-        qkv_bias: bool = False,
-        proj_drop: float = 0.0,
-        attn_drop: float = 0.0,
-        drop_path: float = 0.0,
-        act_layer: nn.Module = nn.GELU,
-        norm_layer: nn.Module = nn.LayerNorm,
-        rope: Optional[RotaryEmbedding2D] = None,
-    ):
-        super().__init__()
-        self.norm1 = norm_layer(dim)
-        self.attn = RoPEAttention(
-            dim,
-            num_heads=num_heads,
-            qkv_bias=qkv_bias,
-            attn_drop=attn_drop,
-            proj_drop=proj_drop,
-            rope=rope,
-        )
-        self.norm2 = norm_layer(dim)
-        self.mlp = Mlp(
-            in_features=dim,
-            hidden_features=int(dim * mlp_ratio),
-            act_layer=act_layer,
-            drop=proj_drop,
-        )
-        self.drop_path = DropPath(drop_path) if drop_path > 0.0 else nn.Identity()
-
-    def forward(
-        self,
-        x: torch.Tensor,
-        pos_ids: Optional[torch.Tensor] = None,
-        grid_size: Optional[Tuple[int, int]] = None,
-    ) -> torch.Tensor:
-        x = x + self.drop_path(
-            self.attn(self.norm1(x), pos_ids=pos_ids, grid_size=grid_size)
-        )
-        x = x + self.drop_path(self.mlp(self.norm2(x)))
-        return x
+def vit_config_with_patch_geometry(
+    config: Mapping[str, Any],
+    *,
+    img_size: tuple[int, int],
+    patch_size: tuple[int, int],
+) -> dict[str, Any]:
+    """Return a ViT config aligned with the patch embedding's actual geometry."""
+    resolved = dict(config)
+    resolved["img_size"] = tuple(img_size)
+    resolved["patch_size"] = tuple(patch_size)
+    resolved.setdefault("rope_mode", "auto")
+    return resolved
 
 
 class ViT(nn.Module):
@@ -69,11 +40,16 @@ class ViT(nn.Module):
         attn_drop_rate (float): Attention dropout rate.
         drop_path_rate (float): Stochastic depth rate.
         norm_layer (nn.Module): Normalization layer.
+        norm_eps (float | None): Explicit normalization epsilon; None preserves
+            the normalization implementation's default.
         act_layer (nn.Module): Activation layer.
         num_patches (int): Total number of patches (used for learnable/sincos pos embed).
         img_size (tuple[int, int]): Input image size (H, W).
         patch_size (tuple[int, int]): Patch size (H, W).
         pos_embed_type (str): Type of positional embedding ("rope", "sincos", "learnable").
+        rope_mode (str | None): RoPE axes ("2d" or temporal "1d"). ``None``
+            or ``"auto"`` selects 1D when the patch height equals the image height,
+            otherwise 2D.
     """
 
     def __init__(
@@ -82,27 +58,61 @@ class ViT(nn.Module):
         depth: int = 12,
         num_heads: int = 12,
         mlp_ratio: float = 4.0,
+        mlp_type: str = "gelu_mlp",
         qkv_bias: bool = True,
+        proj_bias: bool = True,
+        mlp_bias: bool = True,
+        qk_norm: bool = False,
+        qk_norm_type: str = "layernorm",
         drop_rate: float = 0.0,
         attn_drop_rate: float = 0.0,
         drop_path_rate: float = 0.0,
-        norm_layer: nn.Module = nn.LayerNorm,
+        norm_layer: nn.Module | None = None,
+        norm_type: str = "layernorm",
         act_layer: nn.Module = nn.GELU,
         num_patches: int = 128,
         img_size: tuple[int, int] = (128, 256),
         patch_size: tuple[int, int] = (16, 16),
         pos_embed_type: str = "rope",
+        rope_mode: str | None = "2d",
+        residual_type: str = "standard",
+        norm_eps: float | None = None,
     ):
         super().__init__()
         self.embed_dim = embed_dim
         self.num_patches = num_patches
         self.grid_size = (img_size[0] // patch_size[0], img_size[1] // patch_size[1])
         self.pos_embed_type = pos_embed_type
+        requested_rope_mode = (
+            "auto" if rope_mode is None else rope_mode.strip().lower().replace("-", "_")
+        )
+        if requested_rope_mode == "auto":
+            self.rope_mode = "1d" if patch_size[0] == img_size[0] else "2d"
+        else:
+            self.rope_mode = requested_rope_mode
+        self.norm_type = norm_type
+        self.mlp_type = mlp_type
+        self.residual_type = residual_type.strip().lower().replace("-", "_")
+        if self.residual_type not in {"standard", "full_attnres"}:
+            raise ValueError(
+                f"Unknown residual_type={residual_type!r}; expected 'standard' "
+                "or 'full_attnres'"
+            )
 
         # Positional Embeddings
         if pos_embed_type == "rope":
             head_dim = embed_dim // num_heads
-            self.rope = RotaryEmbedding2D(dim=head_dim, max_res=self.grid_size)
+            if self.rope_mode == "2d":
+                self.rope = RotaryEmbedding2D(dim=head_dim, max_res=self.grid_size)
+            elif self.rope_mode == "1d":
+                self.rope = RotaryEmbedding1D(
+                    dim=head_dim,
+                    max_seq_len=self.grid_size[1],
+                )
+            else:
+                raise ValueError(
+                    f"Unknown rope_mode: {rope_mode!r}; expected 'auto', '1d', or '2d'"
+                )
             self.pos_embed = None
         elif pos_embed_type == "sincos":
             self.rope = None
@@ -126,19 +136,37 @@ class ViT(nn.Module):
                     dim=embed_dim,
                     num_heads=num_heads,
                     mlp_ratio=mlp_ratio,
+                    mlp_type=mlp_type,
                     qkv_bias=qkv_bias,
+                    proj_bias=proj_bias,
+                    mlp_bias=mlp_bias,
+                    qk_norm=qk_norm,
+                    qk_norm_type=qk_norm_type,
                     proj_drop=drop_rate,
                     attn_drop=attn_drop_rate,
                     drop_path=dpr[i],
+                    norm_type=norm_type,
                     norm_layer=norm_layer,
+                    norm_eps=norm_eps,
                     act_layer=act_layer,
                     rope=self.rope,
+                    residual_type=self.residual_type,
                 )
                 for i in range(depth)
             ]
         )
 
-        self.norm = norm_layer(embed_dim)
+        self.norm = build_norm_layer(
+            dim=embed_dim,
+            norm_type=norm_type,
+            norm_layer=norm_layer,
+            norm_eps=norm_eps,
+        )
+        self.output_residual = (
+            FullAttentionResidual(embed_dim)
+            if self.residual_type == "full_attnres"
+            else None
+        )
 
         self.apply(self._init_weights)
 
@@ -149,6 +177,8 @@ class ViT(nn.Module):
                 nn.init.constant_(m.bias, 0)
         elif isinstance(m, nn.LayerNorm):
             nn.init.constant_(m.bias, 0)
+            nn.init.constant_(m.weight, 1.0)
+        elif isinstance(m, nn.RMSNorm):
             nn.init.constant_(m.weight, 1.0)
 
     def forward(
@@ -217,8 +247,30 @@ class ViT(nn.Module):
             B, N, D = x.shape
             pos_ids = torch.arange(N, device=device)
 
-        for block in self.blocks:
-            x = block(x, pos_ids=pos_ids, grid_size=current_grid_size)
+        if self.residual_type == "full_attnres":
+            values = [x]
+            for block in self.blocks:
+                if block.attention_residual is None or block.mlp_residual is None:
+                    raise RuntimeError(
+                        "Full AttnRes block is missing depth aggregators"
+                    )
+                attention_input = block.attention_residual(values)
+                values.append(
+                    block.attention_output(
+                        attention_input,
+                        pos_ids=pos_ids,
+                        grid_size=current_grid_size,
+                    )
+                )
+                mlp_input = block.mlp_residual(values)
+                values.append(block.mlp_output(mlp_input))
+
+            if self.output_residual is None:
+                raise RuntimeError("Full AttnRes ViT is missing its output aggregator")
+            x = self.output_residual(values)
+        else:
+            for block in self.blocks:
+                x = block(x, pos_ids=pos_ids, grid_size=current_grid_size)
 
         x = self.norm(x)
         return x

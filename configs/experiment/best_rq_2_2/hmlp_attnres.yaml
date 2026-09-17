@@ -1,0 +1,34 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_1/default
+  - _self_
+
+tags:
+  [
+    "audioset",
+    "best-rq-2.2",
+    "hmlp",
+    "full-attnres",
+    "fitted-kmeans",
+    "modern-vit",
+    "xares",
+    "cluster GPU",
+  ]
+
+run_name_prefix: best-rq-2-2-hmlp-attnres
+experiment_batch_size: 128
+
+model:
+  _target_: src.models.best_rq22_module.BestRQ22Module
+  net:
+    residual_type: full_attnres
+    patch_embed:
+      stem_type: hmlp
+      hmlp_kernel_schedule:
+        - [4, 4]
+        - [2, 1]
+        - [2, 1]
+        - [2, 1]
+        - [2, 1]
+        - [2, 1]

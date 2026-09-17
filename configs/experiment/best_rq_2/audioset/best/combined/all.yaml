@@ -1,0 +1,32 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/best
+  - _self_
+
+tags: ["audioset", "best-rq-2", "best", "all-transformer-ablations", "cluster GPU"]
+
+model:
+  z_loss_weight: 1e-4
+
+  net:
+    patch_embed:
+      bias: false
+    encoder:
+      norm_type: "rmsnorm" # choices: "layernorm", "rmsnorm"
+      mlp_type: "swiglu" # choices: "gelu_mlp", "swiglu"
+      mlp_ratio: 2.6666667
+      qkv_bias: false
+      proj_bias: false
+      mlp_bias: false
+      qk_norm: true
+      qk_norm_type: "layernorm" # choices: "layernorm", "rmsnorm"
+    predictor:
+      norm_type: "rmsnorm" # choices: "layernorm", "rmsnorm"
+      mlp_type: "swiglu" # choices: "gelu_mlp", "swiglu"
+      mlp_ratio: 2.6666667
+      qkv_bias: false
+      proj_bias: false
+      mlp_bias: false
+      qk_norm: true
+      qk_norm_type: "layernorm" # choices: "layernorm", "rmsnorm"

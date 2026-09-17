@@ -15,11 +15,17 @@ logs/
 # Large data files
 *.h5
 
+# Generated evaluation artifacts
+/artifacts/hear/
+
 # Data
 /data/
 
 # Jupyter
 .ipynb_checkpoints/
+
+# Local workspace metadata
+.intent/
 
 # macOS Finder metadata
 .DS_Store

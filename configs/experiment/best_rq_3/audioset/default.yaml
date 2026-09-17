@@ -1,0 +1,10 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_3/default
+  - override /data: audioset
+
+tags: ["audioset", "best-rq-3", "waveform", "cluster GPU"]
+
+data:
+  batch_size: 48 # 64 give cuda OOM

@@ -1,0 +1,23 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/audioset/best/combined/all
+  - _self_
+
+tags:
+  [
+    "audioset",
+    "best-rq-2",
+    "best",
+    "all-transformer-ablations",
+    "rvq",
+    "fitted-rvq",
+    "cluster GPU",
+  ]
+
+model:
+  rvq:
+    enabled: true
+    mode: kmeans
+    artifact_path: ${oc.env:BEST_RQ2_RVQ_ARTIFACT,${paths.root_dir}/artifacts/codebooks/audioset_best_128x512_128x4_rvq4x512_2m.pt}
+    loss_reduction: mean

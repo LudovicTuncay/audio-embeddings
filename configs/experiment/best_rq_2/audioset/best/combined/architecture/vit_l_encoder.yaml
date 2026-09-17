@@ -1,0 +1,25 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/audioset/best/combined/all
+  - _self_
+
+tags:
+  [
+    "audioset",
+    "best-rq-2",
+    "best",
+    "all-transformer-ablations",
+    "vit-l-encoder",
+    "cluster GPU",
+  ]
+
+model:
+  net:
+    patch_embed:
+      embed_dim: 1024
+
+    encoder:
+      embed_dim: 1024
+      depth: 24
+      num_heads: 16

@@ -1,0 +1,20 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/best
+  - _self_
+
+tags: ["audioset", "best-rq-2", "best", "no-bias", "cluster GPU"]
+
+model:
+  net:
+    patch_embed:
+      bias: false
+    encoder:
+      qkv_bias: false
+      proj_bias: false
+      mlp_bias: false
+    predictor:
+      qkv_bias: false
+      proj_bias: false
+      mlp_bias: false

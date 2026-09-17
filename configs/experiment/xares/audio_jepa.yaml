@@ -1,0 +1,49 @@
+# @package _global_
+
+defaults:
+  - override /data: audioset
+  - override /model: audio_jepa
+  - override /trainer: gpu
+  - override /logger: wandb
+  - override /callbacks: default
+  - _self_
+
+tags:
+  [
+    "audioset",
+    "audio-jepa",
+    "best-rq-2-paper",
+    "xares",
+    "reproduction",
+    "cluster GPU",
+  ]
+
+seed: 21072023
+train: true
+test: true
+ckpt_path: null
+
+experiment_batch_size: 256
+experiment_num_workers: ${oc.decode:${oc.env:SLURM_CPUS_PER_TASK}}
+
+data:
+  data_dir: ${paths.data_dir}
+  train_h5: AudioSet/full_unbal_bal_train_wav.h5
+  train_csv: silent_files_full_unbal_bal_train_wav.csv
+  val_h5: AudioSet/eval_soxrhq.h5
+  val_csv: silent_files_eval_soxrhq.csv
+
+trainer:
+  max_steps: 200000
+
+logger:
+  wandb:
+    offline: true
+    log_model: false
+
+callbacks:
+  rich_progress_bar:
+    _target_: src.callbacks.rich_progress_bar.TargetStepsTQDMProgressBar
+
+  wandb_offline_checkpoint:
+    _target_: src.callbacks.wandb_callbacks.WandbOfflineCheckpointCallback

@@ -1,0 +1,26 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_2/precision/bf16
+  - _self_
+
+tags:
+  [
+    "audioset",
+    "best-rq-2.2",
+    "hmlp",
+    "mask-0.8",
+    "bf16",
+    "warmup-stable-decay",
+    "cluster GPU",
+  ]
+
+run_name_prefix: best-rq-2-2-hmlp-wsd
+
+model:
+  warmup_pct: 0.05
+  final_lr_ratio: 0.001
+  lr_scheduler:
+    type: warmup_stable_decay
+    warmup_steps: 10000
+    decay_start_pct: 0.9

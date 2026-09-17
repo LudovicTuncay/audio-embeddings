@@ -1,0 +1,44 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_3/audioset/default
+  - _self_
+
+tags: ["audioset", "best-rq-3", "8x2s", "random-crop", "cluster GPU"]
+
+data:
+  batch_size: 32
+  max_audio_length_sec: 10.0
+  crop_mode: "random" # choices: "random", "max energy", "min energy"
+
+model:
+  z_loss_weight: 1e-4
+
+  net:
+    patch_embed:
+      bias: false
+    sampling:
+      num_sections: 8
+      section_seconds: 2.0
+    encoder:
+      norm_type: "rmsnorm" # choices: "layernorm", "rmsnorm"
+      mlp_type: "swiglu" # choices: "gelu_mlp", "swiglu"
+      mlp_ratio: 2.6666667
+      qkv_bias: false
+      proj_bias: false
+      mlp_bias: false
+      qk_norm: true
+      qk_norm_type: "layernorm" # choices: "layernorm", "rmsnorm"
+      num_patches: 199
+      img_size: [1, 199]
+    predictor:
+      norm_type: "rmsnorm" # choices: "layernorm", "rmsnorm"
+      mlp_type: "swiglu" # choices: "gelu_mlp", "swiglu"
+      mlp_ratio: 2.6666667
+      qkv_bias: false
+      proj_bias: false
+      mlp_bias: false
+      qk_norm: true
+      qk_norm_type: "layernorm" # choices: "layernorm", "rmsnorm"
+      num_patches: 199
+      img_size: [1, 199]

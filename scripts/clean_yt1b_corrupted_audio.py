@@ -327,7 +327,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--data-dir",
         type=str,
-        default="${oc.env:YT1B_ROOT,/path/to/yt1b}/",
+        default="/path/to/yt1b/",
         help="Root directory containing the parquet metadata files.",
     )
     parser.add_argument(

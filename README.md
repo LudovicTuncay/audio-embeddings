@@ -1,261 +1,138 @@
-# Audio Embeddings with Lightning & Hydra
+# Audio Embeddings
 
-This project is a clean, modular, and scalable implementation of audio embedding models using **PyTorch Lightning** and **Hydra** in a self-supervised learning (SSL) regime. It is originally based on the [lightning-hydra-template](https://github.com/ashleve/lightning-hydra-template), designed to be extensible and runnable on local or cluster environments, and currently supports SSL training for **Audio-JEPA**, **RQA-JEPA**, **BEST-RQ (ViT based)**, and **BEST-RQ-2** architectures, with more coming up.
+Self-supervised audio representation learning with PyTorch Lightning and Hydra.
+This repository contains Audio-JEPA, BEST-RQ, and the BEST-RQ-2 model family,
+with training recipes in [`configs/experiment/`](configs/experiment/).
 
-## 🎯 Goal
+## X-ARES results
 
-The goal of this project is to provide a robust codebase for training and experimenting with audio embedding models. Key features include:
-- **Modular Architecture**: Components like Spectrogram, Masking, and ViT are decoupled.
-- **Configurable Positional Embeddings**: Support for **RoPE** (2D Rotary Embeddings), **SinCos** (2D Sinusoidal), and **Learnable** embeddings.
-- **Hydra Configuration**: flexible experiment management via hierarchical config files.
-- **Lightning Trainer**: Simplified training loop, logging, and checkpointing.
-- **Modern Tooling**: Uses `uv` for fast and reliable dependency management.
+Scores on [X-ARES](https://arxiv.org/abs/2505.16369) (0–100, higher is better).
+BEST-RQ (Conformer), BEST-RQ (ViT),
+and all BEST-RQ-2 variants reported below are trained on the **same AudioSet
+split for 200,000 steps**. The pretrained baselines are shown for comparison.
 
-## 🚀 Installation
+| Model | Speech | Music | Environment | Global Mean | Mean of Means | Training recipe |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| data2vec | 50.62 | 23.24 | 15.41 | 37.83 | 29.76 | Pretrained baseline |
+| wav2vec 2.0 | 41.79 | 34.94 | 29.52 | 37.84 | 35.42 | Pretrained baseline |
+| Whisper | 49.19 | 38.67 | 28.61 | 42.75 | 38.82 | Pretrained baseline |
+| BEST-RQ (Conformer) | 40.43 | 35.58 | 30.81 | 37.43 | 35.60 | Separate codebase (recipe unavailable) |
+| BEST-RQ (ViT) | 32.87 | 41.62 | 34.50 | 34.88 | 36.33 | [best_rq/audioset/default.yaml](configs/experiment/best_rq/audioset/default.yaml) |
+| BEST-RQ-2 (Interspeech 2026) | 38.49 | 54.40 | 46.39 | 43.21 | 46.43 | [best_rq_2/default.yaml](configs/experiment/best_rq_2/default.yaml) |
+| BEST-RQ-2.1 | 52.60 | 62.23 | 53.38 | 54.59 | 56.07 | [best_rq_2_1/masking/80.yaml](configs/experiment/best_rq_2_1/masking/80.yaml) |
+| BEST-RQ-2.2 | **53.78** | **63.90** | **55.71** | **56.11** | **57.80** | [best_rq_2_2/masking/80.yaml](configs/experiment/best_rq_2_2/masking/80.yaml) |
 
-This project uses [`uv`](https://github.com/astral-sh/uv) for dependency management.
+Global Mean averages all benchmark task scores. Mean of Means gives equal
+weight to the Speech, Music, and Environment category means.
 
-1.  **Install `uv`** (if not already installed):
-    ```bash
-    curl -LsSf https://astral.sh/uv/install.sh | sh
-    ```
+## Models
 
-2.  **Clone the repository**:
-    ```bash
-    git clone <repository_url>
-    cd audio-embeddings
-    ```
+**BEST-RQ (Conformer)** predicts frozen random-projection quantizer targets
+from masked audio features using a Conformer encoder. It is the original
+BEST-RQ architecture used as a baseline here.
 
-3.  **Install dependencies**:
-    ```bash
-    uv sync
-    ```
-    For development/testing tools (including `pytest`), sync all groups:
-    ```bash
-    uv sync --all-groups
-    ```
+**BEST-RQ (ViT)** replaces the Conformer with a Vision Transformer operating
+on spectrogram patches. A single encoder processes the masked sequence and
+predicts the discrete targets, without a separate predictor.
 
-4.  **Enable shared git hooks** (runs `uv sync` after merge/checkout/rewrite):
-    ```bash
-    git config core.hooksPath .githooks
-    ```
+**BEST-RQ-2** separates contextualization from prediction. A ViT encoder
+processes only visible spectrogram patches, then a lightweight predictor
+predicts the frozen random-projection targets of masked patches. The
+Interspeech 2026 recipe uses sinusoidal positional encodings (`sincos`) in
+both modules. The predictor is discarded for downstream inference.
 
-## 🏃 Usage
+**BEST-RQ-2.1** adds temporal RoPE and a modern Transformer architecture:
+RMSNorm, SwiGLU, QK normalization, and bias-free projections and MLPs. It uses
+an auxiliary z-loss, a frozen codebook fitted with K-means (8,192 centroids),
+and an 80% masking ratio. The spectrogram grows from 128 × 256 to 128 × 512,
+with 128 × 4 strip patches replacing 16 × 16 patches, retaining 128 tokens.
 
-### Basic Training
-To start training with the default configuration:
-```bash
-uv run src/train.py
-```
+**BEST-RQ-2.2** keeps the BEST-RQ-2.1 recipe and 80% masking, trains with
+bfloat16 mixed precision (`bf16-mixed`), and replaces the linear patch
+projection with a hierarchical MLP (hMLP) stem. The stem uses one 4 × 4 stage
+followed by five 2 × 1 stages to embed each 128 × 4 strip.
 
-### Common Commands
-Run on GPU with Weights & Biases logging:
-```bash
-uv run src/train.py trainer=gpu logger=wandb
-```
+**Audio-JEPA** predicts latent representations of masked spectrogram patches
+with an encoder–predictor architecture. **RQA-JEPA** combines this objective
+with BEST-RQ targets and motivated BEST-RQ-2.
 
-Override hyperparameters on the command line:
-```bash
-uv run src/train.py data.batch_size=64 trainer.max_epochs=50
-```
+**BEST-RQ-2.3** adds supervision on visible context tokens, while **BEST-RQ-3**
+explores a learnable front end for target generation. Both are **work in
+progress** and have not improved on BEST-RQ-2.2's X-ARES results so far.
 
-### UPS WebDataset (Local Shards)
-Train directly from local UPS tar shards on a cluster filesystem:
-```bash
-uv run src/train.py \
-    data=ups_webdataset \
-    trainer=cpu \
-    +trainer.fast_dev_run=True \
-    data.shard_globs='[${oc.env:UPS_DATA_ROOT,/path/to/ups}/audio/*.tar,${oc.env:UPS_DATA_ROOT,/path/to/ups}/audio2/*.tar]'
-```
-The loader expects UPS shard samples under the `mp3` key.
+## Setup and training
 
-### PeoplesSpeech (HF Parquet on Cluster)
-Train from local PeoplesSpeech parquet splits (`train*.parquet`, `valid*.parquet`, `test*.parquet`) under a subset folder (default `clean`):
-```bash
-uv run src/train.py \
-    data=peoples_speech \
-    trainer=cpu \
-    +trainer.fast_dev_run=True \
-    data.data_root='${oc.env:DSDIR,/path/to/datasets}/HuggingFace/MLCommons/peoples_speech' \
-    data.cache_dir='${oc.env:SCRATCH,/tmp}'
-```
-Run the cluster preset:
-```bash
-uv run src/train.py experiment=best_rq_2/peoples_speech
-```
-If your local layout differs, override `data.split_file_patterns.*` and/or column names from CLI/config.
-
-### Configurable Positional Embeddings
-You can switch between different positional embedding strategies easily:
-
-**RoPE**:
-```bash
-uv run src/train.py model.net.encoder.pos_embed_type=rope
-```
-
-### Offline WandB Logging with Model Checkpoints
-To run training offline but still have model checkpoints staged for upload (which standard WandB restricts):
+Requires Python ≥3.12 and `uv`.
 
 ```bash
-uv run src/train.py \
-    logger=wandb \
-    logger.wandb.offline=True \
-    logger.wandb.log_model=False \
-    +callbacks.wandb_offline_checkpoint._target_=src.callbacks.wandb_callbacks.WandbOfflineCheckpointCallback \
-    trainer=gpu trainer.devices=1 \
-    data.batch_size=128 trainer.max_epochs=100
+uv sync
 ```
-These checkpoints will be uploaded when you run `wandb sync`.
 
+Choose a recipe from the table and omit its `.yaml` extension:
 
-**2D SinCos**:
 ```bash
-uv run src/train.py ++model.net.encoder.pos_embed_type=sincos ++model.net.predictor.pos_embed_type=sincos
+uv run src/train.py experiment=best_rq_2_2/masking/80 experiment_num_workers=4
 ```
 
-**Learnable**:
+The Slurm submission script is designed for the **Jean Zay compute cluster**
+and may need to be adapted to your own Slurm configuration. Preview a job
+with the command below, then remove `--dry-run` to submit:
+
 ```bash
-uv run src/train.py ++model.net.encoder.pos_embed_type=learnable ++model.net.predictor.pos_embed_type=learnable
+uv run slurm_scripts/submit.py best_rq_2_2/masking/80 --gpus 1 --time 20:00:00 --dry-run
 ```
 
-## 📂 Project Structure
+Set your Slurm account with `--account` or `SLURM_ACCOUNT`. For the standalone
+`.slurm` scripts, pass `sbatch --account=<your-account>` and set the dataset
+paths through the environment variables documented in each script.
 
-```text
-├── configs/                 # Hydra configuration files
-│   ├── callbacks/           # Callback configs (checkpoints, early stopping)
-│   ├── data/                # Data configs (AudioSet, etc.)
-│   ├── logger/              # Logger configs (WandB, Tensorboard)
-│   ├── model/               # Model configs (AudioJEPA parameters)
-│   ├── trainer/             # Trainer configs (CPU, GPU, strategies)
-│   └── train.yaml           # Main configuration entry point
-├── src/
-│   ├── data/                # Data loading logic
-│   │   └── audioset_datamodule.py  # AudioSet DataModule & Dataset
-│   ├── models/              # Model architectures
-│   │   ├── components/      # Reusable blocks
-│   │   │   ├── masking.py   # Masking generators
-│   │   │   ├── patch_embed.py # Patchification
-│   │   │   ├── rope.py      # 2D Rotary Embeddings
-│   │   │   ├── spectrogram.py # Audio preprocessing
-│   │   │   └── vit.py       # Vision Transformer (Student/Teacher/Predictor)
-│   │   └── audio_jepa_module.py # Main LightningModule
-│   ├── utils/               # Utility functions
-│   └── train.py             # Training entry point
-├── scripts/                 # Helper scripts
-├── tests/                   # Verification tests
-├── pyproject.toml           # Project dependencies
-└── README.md                # This file
-```
+Set `paths.data_dir` to your dataset root. AudioSet recipes use
+`AudioSet/full_unbal_bal_train_wav.h5` for training and `AudioSet/eval_soxrhq.h5`
+for evaluation, with the CSV manifests specified in
+[`configs/data/audioset.yaml`](configs/data/audioset.yaml). BEST-RQ-2.1 and
+BEST-RQ-2.2 also require a fitted codebook, selected via
+`BEST_RQ2_KMEANS_ARTIFACT` or `model.quantizer.artifact_path`.
 
-## 🛠️ Extensibility
+## Development
 
-### Adding a New Model
-1.  Create your model components in `src/models/components/`.
-2.  Create a new LightningModule in `src/models/` (or update `AudioJEPAModule`).
-3.  Create a new config file in `configs/model/my_new_model.yaml`.
-4.  Run with `uv run src/train.py model=my_new_model`.
+Training recipes and model settings live in [`configs/`](configs/). Model
+implementations are in [`src/models/`](src/models/), data loading is in
+[`src/data/`](src/data/), and tests are in [`tests/`](tests/).
 
-### Adding a New Dataset
-1.  Create a new DataModule in `src/data/`.
-2.  Create a new config file in `configs/data/my_dataset.yaml`.
-3.  Run with `uv run src/train.py data=my_dataset`.
+Install the development dependencies, then run the tests and formatting checks:
 
-### Adding Functionalities
--   **Callbacks**: Add custom callbacks in `src/callbacks/` (if needed) or use existing Lightning callbacks, and configure them in `configs/callbacks/`.
--   **Metrics**: Add metrics logging in `training_step` or `validation_step` inside `src/models/audio_jepa_module.py`.
-
-## 🧪 Testing
-The project uses a two-tier testing workflow:
-
-1. Fast `pytest` checks by default.
-2. Heavier `integration`/`data` checks on demand.
-
-`pytest` is defined in the `dev` dependency group in `pyproject.toml`, so examples below use `--group dev`.
-
-Run the default fast pytest suite:
 ```bash
+uv sync --group dev
 uv run --group dev pytest
+uv run pre-commit run --all-files
 ```
 
-Run a single pytest file:
-```bash
-uv run --group dev pytest tests/test_audio_utils.py -q
-```
+## Citations
 
-Run slower integration/data checks:
-```bash
-uv run --group dev pytest -m "integration or data"
-```
-
-### macOS TorchCodec + FFmpeg note
-`torchcodec` is used by `integration`/`data` tests and by dataset decoding code paths (for example `YT1B`/`UPS` loaders). On macOS, these workflows may fail when FFmpeg shared libraries installed via Homebrew are not found at runtime.
-
-Run with a fallback library path:
-
-Fish:
-```fish
-env DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib:/opt/homebrew/opt/ffmpeg/lib uv run --group dev pytest -m "integration or data"
-```
-
-Bash/Zsh:
-```bash
-DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib:/opt/homebrew/opt/ffmpeg/lib uv run --group dev pytest -m "integration or data"
-```
-
-Keep script-based verifications for manual/component checks:
-```bash
-uv run tests/verify_rope.py
-uv run tests/verify_custom_rope.py
-uv run tests/verify_data.py
-```
-
-## 🔐 Private-First Development, Public Mirror Releases
-
-This project supports a private-first workflow:
-
-- `origin` is the private canonical repo.
-- `public` is the public mirror.
-- Public updates are release-gated from `release/<version>` branches.
-
-The publication pipeline uses deterministic sanitization rules in
-`.public-sanitize.yml` and release tooling in:
-
-- `scripts/sanitize_for_public.py`
-- `scripts/publish_public.sh`
-- `docs/RELEASING_PUBLIC.md`
-
-### Contributor flow (public-first triage)
-
-- Public Issues/PRs stay enabled.
-- Accepted public PRs are ported into private `master`.
-- Ported changes are included in the next public release publish.
-
-## 📜 License
-
-This repository is licensed under the MIT License. See `LICENSE`.
-
-This repository also includes vendored third-party code under Apache-2.0.
-See `THIRD_PARTY_LICENSES.md` and `licenses/APACHE-2.0-LIGHTNING.txt` for details.
-
-## 📚 Citation
-
-### Audio-JEPA
+If you use Audio-JEPA, please cite:
 
 ```bibtex
 @inproceedings{tuncay2025audio,
   title={Audio-JEPA: Joint-Embedding Predictive Architecture for Audio Representation Learning},
   author={Tuncay, Ludovic and Labb{\'e}, Etienne and Benetos, Emmanouil and Pellegrini, Thomas},
   booktitle={ICME 2025},
-  year={2025},
-  booktitle={IEEE},
+  year={2025}
 }
 ```
 
-### BEST-RQ (ViT Based)
+If you use BEST-RQ-2 or one of its variants, please cite:
 
-Citation coming soon.
+```bibtex
+@inproceedings{tuncay2026best,
+  title={BEST-RQ-2: Contextualize-Then-Predict, a Two-Step Approach for Self-Supervised Audio Representations},
+  author={Tuncay, Ludovic K and Labb{\'e}, Etienne and Pellegrini, Thomas},
+  booktitle={Interspeech 2026},
+  year={2026}
+}
+```
 
-### BEST-RQ-2
+## License
 
-Citation coming soon.
+MIT for the main repository. See `LICENSE`.
+
+Vendored third-party code notices live in `THIRD_PARTY_LICENSES.md` and `licenses/APACHE-2.0-LIGHTNING.txt`.

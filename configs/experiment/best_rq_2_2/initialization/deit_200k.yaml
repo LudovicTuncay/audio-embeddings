@@ -1,0 +1,42 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_2/precision/bf16
+  - _self_
+
+tags: [audioset, best-rq-2.2, hmlp, deit-init, mask-0.8, bf16, 200k]
+run_name_prefix: best-rq-2-2-hmlp-deit-init
+
+experiment_batch_size: 256
+
+trainer:
+  max_steps: 200000
+  precision: bf16-mixed
+
+model:
+  net:
+    # Keep the audio hMLP and quantizer geometry; only the encoder is transferred.
+    patch_embed:
+      embed_dim: 768
+    encoder:
+      embed_dim: 768
+      depth: 12
+      num_heads: 12
+      mlp_type: gelu_mlp
+      mlp_ratio: 4.0
+      norm_type: layernorm
+      norm_eps: 1.0e-6
+      qkv_bias: true
+      proj_bias: true
+      mlp_bias: true
+      qk_norm: false
+      pos_embed_type: learnable
+      residual_type: standard
+      num_patches: 128
+
+callbacks:
+  deit_initialization:
+    _target_: src.callbacks.deit_initialization.DeiTEncoderInitialization
+    checkpoint_path: ${oc.env:DEIT_CHECKPOINT,${paths.root_dir}/artifacts/pretrained/deit_base_distilled_patch16_384/model.safetensors}
+    source_grid_size: [24, 24]
+    source_num_heads: 12

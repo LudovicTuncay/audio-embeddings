@@ -1,0 +1,15 @@
+# @package _global_
+
+defaults:
+  - /experiment/audio_jepa/audioset/patch_size/128x4_time_res2x
+  - _self_
+
+tags: ["audioset", "jepa", "patch128x4", "time_res2x", "RoPE", "cluster"]
+
+model:
+  net:
+    encoder:
+      pos_embed_type: rope # choices: "rope", "sincos", "learnable"
+
+    predictor:
+      pos_embed_type: rope # choices: "rope", "sincos", "learnable"

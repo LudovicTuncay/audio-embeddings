@@ -1,0 +1,21 @@
+# @package _global_
+
+defaults:
+  - /experiment/audio_jepa/ICME/default
+  - _self_
+
+tags: ["audioset", "audio-jepa", "icme", "mel-160", "cluster"]
+run_name_prefix: audio-jepa-icme-mel160
+
+model:
+  net:
+    spectrogram:
+      n_mels: 160
+    patch_embed:
+      img_size: [160, 256]
+    masking:
+      input_size: [160, 256]
+    encoder:
+      num_patches: 160
+    predictor:
+      num_patches: 160

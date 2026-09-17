@@ -17,11 +17,11 @@ min_duration_sec: 10.0
 max_duration_sec: 30.0
 max_audio_length_sec: 10.0
 target_sample_rate: 16000
-decode_error_policy: skip
+decode_error_policy: skip # choices: "skip", "raise", "zero"
 
-batch_size: 64
-num_workers: 4
+batch_size: ${oc.select:experiment_batch_size,64}
+num_workers: ${oc.select:experiment_num_workers,4}
 pin_memory: True
-persistent_workers: True
+persistent_workers: False
 prefetch_factor: 2
-collate_mode: pad
+collate_mode: pad # choices: "pad", "truncate"

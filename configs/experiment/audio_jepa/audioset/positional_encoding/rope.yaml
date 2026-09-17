@@ -1,0 +1,14 @@
+# @package _global_
+
+defaults:
+  - /experiment/audio_jepa/audioset/default
+  - _self_
+
+tags: ["audioset", "jepa", "RoPE", "cluster"]
+
+model:
+  net:
+    encoder:
+      pos_embed_type: rope # choices: "rope", "sincos", "learnable"
+    predictor:
+      pos_embed_type: rope # choices: "rope", "sincos", "learnable"

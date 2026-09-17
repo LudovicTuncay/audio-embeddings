@@ -5,6 +5,9 @@ default_root_dir: ${paths.output_dir}
 accelerator: cpu
 devices: 1
 
+# log training metrics every N optimizer steps
+log_every_n_steps: 10
+
 # mixed precision for extra speed-up
 # precision: 16
 

@@ -1,0 +1,20 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_3/audioset/default
+  - _self_
+
+tags: ["audioset", "best-rq-3", "waveform", "muon", "cluster GPU"]
+
+model:
+  optimizer:
+    _delete_: true
+    _target_: src.utils.optimizers.build_optimizer
+    _partial_: true
+    name: muon
+    adamw:
+      lr: 1e-4
+      weight_decay: 0.05
+    muon:
+      momentum: 0.95
+      adjust_lr_fn: match_rms_adamw

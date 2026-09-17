@@ -1,0 +1,17 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/best
+  - _self_
+
+tags: ["audioset", "best-rq-2", "best", "vit-l", "cluster GPU"]
+
+model:
+  net:
+    patch_embed:
+      embed_dim: 1024
+
+    encoder:
+      embed_dim: 1024
+      depth: 24
+      num_heads: 16

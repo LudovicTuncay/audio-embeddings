@@ -1,0 +1,12 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/best
+  - _self_
+
+tags: ["audioset", "best-rq-2", "best", "fast", "50k", "128bs", "cluster GPU"]
+
+experiment_batch_size: 128
+
+trainer:
+  max_steps: 50000

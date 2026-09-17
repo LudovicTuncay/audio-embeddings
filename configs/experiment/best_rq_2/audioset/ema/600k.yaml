@@ -1,0 +1,14 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/audioset/ema/default
+  - _self_
+
+tags: ["audioset", "best-rq-2", "ema", "600k", "cluster GPU"]
+
+trainer:
+  max_steps: 600000
+
+model:
+  ema:
+    decay_numerator: 40.0

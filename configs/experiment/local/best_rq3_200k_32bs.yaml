@@ -1,0 +1,31 @@
+# @package _global_
+
+defaults:
+  - override /data: audioset
+  - override /model: best_rq3
+  - override /trainer: gpu
+  - override /logger: wandb
+
+tags: ["audioset", "best-rq-3", "waveform", "local GPU", "200k", "32bs"]
+
+trainer:
+  devices: 1
+  max_steps: 200000
+
+data:
+  batch_size: 32
+  num_workers: 16
+
+logger:
+  wandb:
+    name: "local-best-rq-3-audioset-200k-32bs"
+    offline: true
+    resume: "never"
+    log_model: false
+
+callbacks:
+  rich_progress_bar:
+    _target_: src.callbacks.rich_progress_bar.TargetStepsTQDMProgressBar
+
+  wandb_offline_checkpoint:
+    _target_: src.callbacks.wandb_callbacks.WandbOfflineCheckpointCallback

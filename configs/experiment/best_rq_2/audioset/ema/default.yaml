@@ -1,0 +1,12 @@
+# @package _global_
+
+defaults:
+  - /callbacks/ema_weight_averaging
+  - /experiment/best_rq_2/audioset/default
+  - _self_
+
+tags: ["audioset", "best-rq-2", "ema", "cluster GPU"]
+
+model:
+  ema:
+    enabled: true

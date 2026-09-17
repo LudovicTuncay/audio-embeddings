@@ -1,0 +1,12 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_2/default
+  - _self_
+
+tags: ["audioset", "best-rq-2.2", "masking", "mask-0.9", "cluster GPU"]
+
+model:
+  net:
+    masking:
+      mask_ratio: [0.9, 0.9]

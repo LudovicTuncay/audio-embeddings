@@ -1,0 +1,44 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/best
+  - _self_
+
+tags:
+  [
+    "audioset",
+    "best-rq-2",
+    "best",
+    "profile",
+    "8k",
+    "256bs",
+    "pytorch-profiler",
+    "cluster GPU",
+  ]
+
+experiment_batch_size: 256
+test: False
+
+trainer:
+  max_steps: 8000
+  max_time: "00:02:00:00"
+  num_sanity_val_steps: 0
+  limit_val_batches: 0
+  profiler:
+    _target_: lightning.pytorch.profilers.PyTorchProfiler
+    dirpath: ${paths.output_dir}
+    filename: best_rq_2_8k_256bs
+    export_to_chrome: True
+    row_limit: 50
+    sort_by_key: cuda_time_total
+    group_by_input_shapes: True
+    profile_memory: True
+    record_shapes: True
+    with_flops: True
+    with_stack: False
+    schedule:
+      _target_: torch.profiler.schedule
+      wait: 900
+      warmup: 0
+      active: 100
+      repeat: 0

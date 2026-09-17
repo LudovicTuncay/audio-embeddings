@@ -1,0 +1,103 @@
+# @package _global_
+
+defaults:
+  - override /data: audioset
+  - override /model: best_rq2
+  - override /trainer: gpu
+  - override /logger: wandb
+  - override /callbacks: default
+  - _self_
+
+tags:
+  [
+    "audioset",
+    "best-rq-2.1",
+    "1d-rope",
+    "fitted-kmeans",
+    "modern-vit",
+    "xares",
+    "reproduction",
+    "cluster GPU",
+  ]
+
+run_name_prefix: best-rq-2-1
+
+seed: 21072023
+train: true
+test: true
+ckpt_path: null
+
+experiment_batch_size: 256
+experiment_num_workers: ${oc.decode:${oc.env:SLURM_CPUS_PER_TASK}}
+
+data:
+  data_dir: ${paths.data_dir}/AudioSet
+  train_h5: full_unbal_bal_train_wav.h5
+  train_csv: silent_files_full_unbal_bal_train_wav.csv
+  val_h5: eval_soxrhq.h5
+  val_csv: silent_files_eval_soxrhq.csv
+
+trainer:
+  max_steps: 200000
+
+model:
+  z_loss_weight: 1e-4
+
+  quantizer:
+    type: fitted
+    artifact_path: ${oc.env:BEST_RQ2_KMEANS_ARTIFACT,${paths.root_dir}/artifacts/codebooks/audioset_best_128x512_128x4_kmeans_2m.pt}
+
+  rvq:
+    enabled: false
+
+  net:
+    spectrogram:
+      win_length_ms: 64
+      hop_length_ms: 19.53125
+
+    patch_embed:
+      img_size: [128, 512]
+      patch_size: [128, 4]
+      bias: false
+
+    masking:
+      input_size: [128, 512]
+      patch_size: [128, 4]
+
+    encoder:
+      num_patches: 128
+      pos_embed_type: rope
+      rope_mode: 1d
+      norm_type: rmsnorm
+      mlp_type: swiglu
+      mlp_ratio: 2.6666667
+      qkv_bias: false
+      proj_bias: false
+      mlp_bias: false
+      qk_norm: true
+      qk_norm_type: layernorm
+
+    predictor:
+      num_patches: 128
+      pos_embed_type: rope
+      rope_mode: 1d
+      norm_type: rmsnorm
+      mlp_type: swiglu
+      mlp_ratio: 2.6666667
+      qkv_bias: false
+      proj_bias: false
+      mlp_bias: false
+      qk_norm: true
+      qk_norm_type: layernorm
+
+logger:
+  wandb:
+    offline: true
+    log_model: false
+
+callbacks:
+  rich_progress_bar:
+    _target_: src.callbacks.rich_progress_bar.TargetStepsTQDMProgressBar
+
+  wandb_offline_checkpoint:
+    _target_: src.callbacks.wandb_callbacks.WandbOfflineCheckpointCallback

@@ -1,8 +1,13 @@
+from pathlib import Path
+
+import h5py
 import numpy as np
 import pytest
 import torch
 
+from src.data.audioset_datamodule import AudioSetDataset
 from src.data.audioset_datamodule import AudioSetDataModule
+from src.data.audioset_datamodule import BlockShuffleSampler
 from src.data.audio_utils import DatasetResamplerCropper
 from src.data.audio_utils import collate_audio_batch
 from src.models.audio_jepa_module import AudioJEPAModule
@@ -85,6 +90,84 @@ def test_dataset_resampler_cropper_reuses_resampler_cache() -> None:
     assert len(cropper.resamplers) == 1
 
 
+def test_dataset_resampler_cropper_short_input_is_returned_as_is() -> None:
+    cropper = DatasetResamplerCropper(target_sr=16000, max_length=100)
+    waveform = torch.randn(80)
+
+    output = cropper(waveform, source_sr=16000)
+
+    assert output.shape[-1] == 80
+    assert torch.equal(output, waveform)
+
+
+def test_dataset_resampler_cropper_max_energy_selects_highest_energy_window() -> None:
+    cropper = DatasetResamplerCropper(
+        target_sr=16000,
+        max_length=8,
+        crop_mode="max energy",
+        energy_hop_sec=4 / 16000,
+    )
+    waveform = torch.tensor(
+        [0.0, 0.0, 0.0, 0.0, 3.0, 3.0, 3.0, 3.0, 1.0, 1.0, 1.0, 1.0]
+    )
+
+    output = cropper(waveform, source_sr=16000)
+
+    expected = torch.tensor([3.0, 3.0, 3.0, 3.0, 1.0, 1.0, 1.0, 1.0])
+    assert torch.equal(output, expected)
+
+
+def test_dataset_resampler_cropper_min_energy_selects_lowest_energy_window() -> None:
+    cropper = DatasetResamplerCropper(
+        target_sr=16000,
+        max_length=8,
+        crop_mode="min energy",
+        energy_hop_sec=4 / 16000,
+    )
+    waveform = torch.tensor(
+        [4.0, 4.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 2.0]
+    )
+
+    output = cropper(waveform, source_sr=16000)
+
+    expected = torch.tensor([0.0, 0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 2.0])
+    assert torch.equal(output, expected)
+
+
+def test_dataset_resampler_cropper_energy_crop_works_with_resampling() -> None:
+    cropper = DatasetResamplerCropper(
+        target_sr=16000,
+        max_length=20,
+        crop_mode="max energy",
+        energy_hop_sec=5 / 8000,
+    )
+    waveform = torch.cat([torch.zeros(10), torch.ones(10), torch.zeros(10)])
+
+    output = cropper(waveform, source_sr=8000)
+
+    assert output.shape[-1] == 20
+    assert output.mean().item() > 0.5
+
+
+def test_dataset_resampler_cropper_rejects_invalid_crop_mode() -> None:
+    with pytest.raises(ValueError, match="Unsupported crop_mode"):
+        DatasetResamplerCropper(target_sr=16000, max_length=100, crop_mode="energy")
+
+
+def test_dataset_resampler_cropper_rejects_invalid_energy_mode() -> None:
+    cropper = DatasetResamplerCropper(target_sr=16000, max_length=100)
+
+    with pytest.raises(ValueError, match="Unsupported energy mode"):
+        cropper.crop_energy(torch.ones(120), crop_length=100, hop_length=10, mode="mid")
+
+
+def test_dataset_resampler_cropper_rejects_non_positive_energy_hop() -> None:
+    with pytest.raises(ValueError, match="energy_hop_sec must be > 0"):
+        DatasetResamplerCropper(
+            target_sr=16000, max_length=100, crop_mode="max energy", energy_hop_sec=0.0
+        )
+
+
 def test_audioset_collate_variable_length_and_model_step() -> None:
     torch.manual_seed(0)
     batch = [
@@ -164,3 +247,50 @@ def test_audioset_collate_variable_length_and_model_step() -> None:
 
     assert loss.ndim == 0
     assert torch.isfinite(loss)
+
+
+def _write_tiny_audioset_h5(path: Path) -> None:
+    with h5py.File(path, "w") as f:
+        f.attrs["sample_rate"] = 16000
+        f.create_dataset(
+            "waveform",
+            data=np.arange(24, dtype=np.int16).reshape(3, 8),
+        )
+        f.create_dataset("target", data=np.zeros((3, 527), dtype=bool))
+        f.create_dataset(
+            "audio_name",
+            data=np.array([b"a", b"b", b"c"]),
+        )
+
+
+def test_audioset_dataset_return_keys_can_skip_metadata_reads(tmp_path: Path) -> None:
+    h5_path = tmp_path / "audioset.h5"
+    _write_tiny_audioset_h5(h5_path)
+
+    dataset = AudioSetDataset(
+        h5_path=str(h5_path),
+        max_length=8,
+        target_sample_rate=16000,
+        return_keys=["waveform"],
+    )
+
+    sample = dataset[1]
+
+    assert set(sample.keys()) == {"waveform"}
+    assert sample["waveform"].shape == (1, 8)
+
+
+def test_block_shuffle_sampler_covers_each_index_once() -> None:
+    dataset = torch.utils.data.TensorDataset(torch.arange(10))
+    generator = torch.Generator().manual_seed(0)
+    sampler = BlockShuffleSampler(
+        dataset,
+        block_size=3,
+        shuffle_within_block=True,
+        generator=generator,
+    )
+
+    indices = list(iter(sampler))
+
+    assert sorted(indices) == list(range(10))
+    assert len(indices) == len(set(indices))

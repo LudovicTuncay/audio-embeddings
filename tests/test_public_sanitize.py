@@ -102,6 +102,47 @@ blocked_patterns: []
     assert "Sanitization drift detected" in result.stdout
 
 
+def test_public_policy_keeps_portable_slurm_scripts(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path)
+    slurm_dir = repo / "slurm_scripts"
+    slurm_dir.mkdir()
+    source = REPO_ROOT / "slurm_scripts" / "yt1b_webdataset.slurm"
+    (slurm_dir / source.name).write_text(source.read_text(encoding="utf-8"))
+    for relative_path in (
+        "scripts/create_yt1b_webdataset.py",
+        "docs/yt1b_webdataset_benchmark.md",
+    ):
+        target = repo / relative_path
+        target.parent.mkdir(exist_ok=True)
+        target.write_text((REPO_ROOT / relative_path).read_text(encoding="utf-8"))
+    generated = slurm_dir / ".generated" / "job.slurm"
+    generated.parent.mkdir()
+    generated.write_text("private generated job\n")
+    (repo / ".public-sanitize.yml").write_text(
+        (REPO_ROOT / ".public-sanitize.yml").read_text(encoding="utf-8")
+    )
+    _run(["git", "add", "."], cwd=repo)
+
+    command = [sys.executable, str(SANITIZER), "--target-root", str(repo)]
+    result = _run(command, cwd=repo)
+    assert result.returncode == 0, result.stdout + result.stderr
+    script = (slurm_dir / source.name).read_text()
+    assert "#SBATCH --account=YOUR_ACCOUNT" in script
+    assert "/path/to/datasets/YT-Temporal-1B" in script
+    for relative_path in (
+        "scripts/create_yt1b_webdataset.py",
+        "docs/yt1b_webdataset_benchmark.md",
+    ):
+        assert "/path/to/datasets/YT-Temporal-1B" in (repo / relative_path).read_text()
+    assert (
+        "--account=YOUR_ACCOUNT"
+        in (repo / "docs/yt1b_webdataset_benchmark.md").read_text()
+    )
+    assert not generated.exists()
+    result = _run([*command, "--check-only"], cwd=repo)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_sanitizer_fails_on_blocked_pattern(tmp_path: Path) -> None:
     repo = _init_git_repo(tmp_path)
     (repo / "secrets.txt").write_text("password='abc123'\n", encoding="utf-8")
@@ -117,6 +158,57 @@ blocked_patterns:
     _run(["git", "add", "."], cwd=repo)
     _run(["git", "commit", "-m", "init"], cwd=repo)
 
+    result = _run(
+        [
+            sys.executable,
+            str(SANITIZER),
+            "--target-root",
+            str(repo),
+            "--config",
+            ".public-sanitize.yml",
+            "--check-only",
+        ],
+        cwd=repo,
+    )
+
+    assert result.returncode == 1
+    assert "Blocked patterns detected" in result.stdout
+
+
+def test_public_policy_allows_non_secret_metric_paths(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path)
+    (repo / "src" / "callbacks").mkdir(parents=True)
+    (repo / "src" / "callbacks" / "metrics.py").write_text(
+        'ATTENTION_API_KEY = "model/attention/api"\n',
+        encoding="utf-8",
+    )
+    (repo / ".public-sanitize.yml").write_text(
+        (REPO_ROOT / ".public-sanitize.yml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    _run(["git", "add", "."], cwd=repo)
+    _run(["git", "commit", "-m", "init"], cwd=repo)
+
+    result = _run(
+        [
+            sys.executable,
+            str(SANITIZER),
+            "--target-root",
+            str(repo),
+            "--config",
+            ".public-sanitize.yml",
+            "--check-only",
+        ],
+        cwd=repo,
+    )
+
+    assert result.returncode == 0, result.stdout
+
+    (repo / "src" / "callbacks" / "secret.py").write_text(
+        'OPENAI_API_KEY = "model/real-secret"\n',
+        encoding="utf-8",
+    )
+    _run(["git", "add", "."], cwd=repo)
     result = _run(
         [
             sys.executable,

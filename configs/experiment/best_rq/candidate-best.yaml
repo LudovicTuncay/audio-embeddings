@@ -1,0 +1,27 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq/audioset/default
+  - _self_
+
+tags: ["audioset", "best-rq", "vit", "patch128x4", "time_res2x", "RoPE", "cluster GPU"]
+
+model:
+  net:
+    spectrogram:
+      win_length_ms: 64
+      hop_length_ms: 19.53125
+
+    patch_embed:
+      img_size: [128, 512]
+      patch_size: [128, 4]
+
+    masking:
+      input_size: [128, 512]
+      patch_size: [128, 4]
+
+    encoder:
+      img_size: [128, 512]
+      patch_size: [128, 4]
+      num_patches: 128
+      pos_embed_type: rope # choices: "rope", "sincos", "learnable"

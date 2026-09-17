@@ -1,0 +1,12 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_3/objective/all_tokens
+  - _self_
+
+# Same encoder, codebook, mask ratio and schedule as the matching hard baseline.
+model:
+  target_loss:
+    mode: hybrid
+    tau: 0.1
+    alpha: 0.5

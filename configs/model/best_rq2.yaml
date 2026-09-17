@@ -15,7 +15,10 @@ ema:
   update_every_n_steps: 1
   use_buffers: true
 
-spectrogram_adjustment_mode: truncate
+spectrogram_adjustment_mode: truncate # choices: "pad", "truncate"
+compile: false
+# null retains all supported children; use [encoder, predictor] for selective compilation.
+compile_modules: null
 
 criterion:
   _target_: torch.nn.CrossEntropyLoss
@@ -24,8 +27,29 @@ criterion:
 
 codebook_dim: 16
 vocab_size: 8192
+z_loss_weight: 0.0
+
+# Fixed-codebook targets; hard preserves all historical experiment behavior.
+target_loss:
+  mode: hard # hard | soft | hybrid
+  tau: 0.1 # q = softmax(-squared_distance / (2 * tau))
+  alpha: 0.5 # hybrid: (1-alpha) * one_hot + alpha * q; ignored in soft mode
+
+quantizer:
+  type: random # choices: "random", "fitted", "stratified"
+  artifact_path: null
+
+rvq:
+  enabled: false
+  mode: random # choices: "random", "kmeans", "kmeans_init"
+  artifact_path: null
+  num_stages: 4
+  stage_vocab_size: 512
+  loss_reduction: mean
 
 net:
+  residual_type: standard # choices: "standard", "full_attnres"
+
   spectrogram:
     sample_rate: ${data.target_sample_rate}
     n_fft: 2048
@@ -41,11 +65,14 @@ net:
     patch_size: [16, 16]
     in_chans: 1
     embed_dim: 768
+    stem_type: linear # choices: "linear", "hmlp"
+    hmlp_kernel_schedule: null # null selects the automatic doubling schedule
 
   masking:
     input_size: [128, 256]
     patch_size: [16, 16]
     mask_ratio: [0.4, 0.6]
+    noise_type: white # choices: "white", "blue", "red", "perlin", "clustered"
 
   encoder:
     embed_dim: 768
@@ -57,7 +84,10 @@ net:
     attn_drop_rate: 0.0
     drop_path_rate: 0.1
     num_patches: 128
-    pos_embed_type: "sincos"
+    # Default to RoPE: RoPE > 2D sincos on XARES.
+    pos_embed_type: "rope" # choices: "rope", "sincos", "learnable"
+    rope_mode: "auto" # choices: "auto", "1d", "2d"
+    residual_type: ${model.net.residual_type}
 
   predictor:
     embed_dim: 768
@@ -69,4 +99,6 @@ net:
     attn_drop_rate: 0.0
     drop_path_rate: 0.0
     num_patches: 128
-    pos_embed_type: "sincos"
+    pos_embed_type: "rope" # choices: "rope", "sincos", "learnable"
+    rope_mode: "auto" # choices: "auto", "1d", "2d"
+    residual_type: ${model.net.residual_type}

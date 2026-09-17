@@ -1,0 +1,16 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/audioset/default
+  - _self_
+
+tags: ["audioset", "best-rq-2", "swiglu", "cluster GPU"]
+
+model:
+  net:
+    encoder:
+      mlp_type: "swiglu" # choices: "gelu_mlp", "swiglu"
+      mlp_ratio: 2.6666667
+    predictor:
+      mlp_type: "swiglu" # choices: "gelu_mlp", "swiglu"
+      mlp_ratio: 2.6666667

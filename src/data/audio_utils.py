@@ -13,12 +13,120 @@ class DatasetResamplerCropper:
     Args:
         target_sr (int): Target sampling rate.
         max_length (Optional[int]): Maximum length in samples (at target_sr).
+        crop_mode (str): Crop selection strategy. One of
+            {"random", "max energy", "min energy"}.
+        energy_hop_sec (float): Hop size in seconds for energy-based crop selection.
     """
 
-    def __init__(self, target_sr: int, max_length: Optional[int] = None):
+    SUPPORTED_CROP_MODES = {"random", "max energy", "min energy"}
+
+    def __init__(
+        self,
+        target_sr: int,
+        max_length: Optional[int] = None,
+        crop_mode: str = "random",
+        energy_hop_sec: float = 1.0,
+    ):
+        self._validate_crop_mode(crop_mode)
+        if energy_hop_sec <= 0:
+            raise ValueError(f"energy_hop_sec must be > 0, got {energy_hop_sec}")
+
         self.target_sr = target_sr
         self.max_length = max_length
+        self.crop_mode = crop_mode
+        self.energy_hop_sec = float(energy_hop_sec)
         self.resamplers: Dict[int, torchaudio.transforms.Resample] = {}
+
+    @classmethod
+    def _validate_crop_mode(cls, crop_mode: str) -> None:
+        if crop_mode not in cls.SUPPORTED_CROP_MODES:
+            raise ValueError(
+                "Unsupported crop_mode "
+                f"'{crop_mode}'. Expected one of {sorted(cls.SUPPORTED_CROP_MODES)}"
+            )
+
+    @staticmethod
+    def _validate_energy_mode(mode: str) -> None:
+        if mode not in {"max", "min"}:
+            raise ValueError(
+                f"Unsupported energy mode '{mode}'. Expected one of ['max', 'min']"
+            )
+
+    def _target_length_in_source_samples(self, source_sr: int) -> int:
+        if self.max_length is None:
+            raise ValueError("max_length must be set to compute source crop length")
+        return max(1, round(self.max_length * source_sr / self.target_sr))
+
+    def _hop_length_in_samples(self, sample_rate: int) -> int:
+        return max(1, round(self.energy_hop_sec * sample_rate))
+
+    @staticmethod
+    def _candidate_starts(
+        waveform_length: int, crop_length: int, hop_length: int
+    ) -> list[int]:
+        max_start = waveform_length - crop_length
+        if max_start <= 0:
+            return [0]
+
+        starts = list(range(0, max_start + 1, hop_length))
+        if starts[-1] != max_start:
+            starts.append(max_start)
+        return starts
+
+    def resample(self, waveform: torch.Tensor, source_sr: int) -> torch.Tensor:
+        if source_sr == self.target_sr:
+            return waveform
+
+        if source_sr not in self.resamplers:
+            self.resamplers[source_sr] = torchaudio.transforms.Resample(
+                source_sr, self.target_sr
+            )
+
+        return self.resamplers[source_sr](waveform)
+
+    def crop(
+        self, waveform: torch.Tensor, crop_length: int, hop_length: int
+    ) -> torch.Tensor:
+        if self.crop_mode == "random":
+            return self.crop_random(waveform, crop_length)
+        if self.crop_mode == "max energy":
+            return self.crop_energy(waveform, crop_length, hop_length, mode="max")
+        if self.crop_mode == "min energy":
+            return self.crop_energy(waveform, crop_length, hop_length, mode="min")
+
+        raise ValueError(
+            "Unsupported crop_mode "
+            f"'{self.crop_mode}'. Expected one of {sorted(self.SUPPORTED_CROP_MODES)}"
+        )
+
+    @staticmethod
+    def crop_random(waveform: torch.Tensor, crop_length: int) -> torch.Tensor:
+        max_start = waveform.shape[-1] - crop_length
+        start = np.random.randint(0, max_start + 1)
+        return waveform[..., start : start + crop_length]
+
+    def crop_energy(
+        self,
+        waveform: torch.Tensor,
+        crop_length: int,
+        hop_length: int,
+        mode: str = "max",
+    ) -> torch.Tensor:
+        self._validate_energy_mode(mode)
+
+        starts = self._candidate_starts(waveform.shape[-1], crop_length, hop_length)
+        energies = []
+        for start in starts:
+            window = waveform[..., start : start + crop_length]
+            energies.append(float(window.square().sum().item()))
+
+        if mode == "max":
+            best_idx = int(np.argmax(energies))
+        else:
+            best_idx = int(np.argmin(energies))
+
+        best_start = starts[best_idx]
+        return waveform[..., best_start : best_start + crop_length]
 
     def forward(self, waveform: torch.Tensor, source_sr: int) -> torch.Tensor:
         """
@@ -29,40 +137,31 @@ class DatasetResamplerCropper:
         Returns:
             torch.Tensor: Processed waveform tensor.
         """
-        # Resampling and Cropping Logic
+        if self.max_length is None:
+            return self.resample(waveform, source_sr)
+
         if source_sr != self.target_sr:
-            # We need to resample.
-            # Optimization: Crop in source domain first if we have a max_length
-
-            if self.max_length is not None:
-                # Calculate required source length to get max_length in target domain
-                # Add a small buffer to avoid rounding issues
-                crop_len_source = round(self.max_length * source_sr / self.target_sr)
-
-                if waveform.shape[-1] > crop_len_source:
-                    max_start = waveform.shape[-1] - crop_len_source
-                    start = np.random.randint(0, max_start + 1)
-                    waveform = waveform[..., start : start + crop_len_source]
-
-            # Resample
-            if source_sr not in self.resamplers:
-                self.resamplers[source_sr] = torchaudio.transforms.Resample(
-                    source_sr, self.target_sr
+            crop_length = self._target_length_in_source_samples(source_sr)
+            if waveform.shape[-1] > crop_length:
+                waveform = self.crop(
+                    waveform=waveform,
+                    crop_length=crop_length,
+                    hop_length=self._hop_length_in_samples(source_sr),
                 )
-            resampler = self.resamplers[source_sr]
-            waveform = resampler(waveform)
 
-            # Now handle max_length (trim if we cropped with buffer, or if it was already long enough)
-            if self.max_length is not None and waveform.shape[-1] > self.max_length:
+            waveform = self.resample(waveform, source_sr)
+
+            # Resampling can overshoot by one sample because of rounding.
+            if waveform.shape[-1] > self.max_length:
                 waveform = waveform[..., : self.max_length]
+            return waveform
 
-        else:
-            # No resampling, just standard random crop
-            if self.max_length is not None and waveform.shape[-1] > self.max_length:
-                max_start = waveform.shape[-1] - self.max_length
-                start = np.random.randint(0, max_start + 1)
-                waveform = waveform[..., start : start + self.max_length]
-
+        if waveform.shape[-1] > self.max_length:
+            waveform = self.crop(
+                waveform=waveform,
+                crop_length=self.max_length,
+                hop_length=self._hop_length_in_samples(self.target_sr),
+            )
         return waveform
 
     def __call__(self, waveform: torch.Tensor, source_sr: int) -> torch.Tensor:

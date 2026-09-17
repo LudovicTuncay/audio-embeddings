@@ -1,0 +1,38 @@
+# @package _global_
+
+defaults:
+  - /experiment/audio_jepa/audioset/default
+  - _self_
+
+tags: ["audioset", "audio-jepa", "icme", "reproduction", "cluster"]
+
+run_name_prefix: audio-jepa-icme
+
+trainer:
+  max_steps: 100000
+
+data:
+  target_sample_rate: 16000
+
+model:
+  warmup_pct: 0.05
+
+  net:
+    spectrogram:
+      n_mels: 128
+
+    patch_embed:
+      img_size: [128, 256]
+      patch_size: [16, 16]
+
+    masking:
+      input_size: [128, 256]
+      patch_size: [16, 16]
+
+    encoder:
+      num_patches: 128
+      pos_embed_type: sincos
+
+    predictor:
+      num_patches: 128
+      pos_embed_type: sincos

@@ -1,0 +1,12 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/default
+  - override /data: ups
+
+tags: ["ups", "best-rq-2", "baseline", "cluster GPU"]
+
+data:
+  shard_globs:
+    - ${oc.env:DATA_ROOT,/path/to/datasets}/HuggingFace/MLCommons/unsupervised_peoples_speech/audio/[0-9][0-9][0-9][0-9][0-9][0-9].tar
+    - ${oc.env:DATA_ROOT,/path/to/datasets}/HuggingFace/MLCommons/unsupervised_peoples_speech/audio2/[0-9][0-9][0-9][0-9][0-9][0-9].tar

@@ -1,0 +1,39 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_2/precision/bf16
+  - _self_
+
+tags:
+  [
+    "audioset",
+    "best-rq-2.3",
+    "hmlp",
+    "mask-0.8",
+    "bf16",
+    "all-token-targets",
+    "distance-weighted-context",
+    "cluster GPU",
+  ]
+
+run_name_prefix: best-rq-2-3-hmlp-weighted-context
+
+model:
+  _target_: src.models.best_rq23_module.BestRQ23Module
+  predict_all_tokens: true
+
+  context_loss:
+    enabled: true
+    weight: 0.5
+    distance_weighted: true
+    # Rounded percentage adaptation of the V-JEPA 2.1 lambda warmup.
+    warmup_start_pct: 0.1
+    warmup_end_pct: 0.2
+
+  net:
+    spectrogram:
+      representation: log_mel
+      complex_log_dynamic_range_db: 80.0
+      add_delta: false
+      add_delta_delta: false
+      delta_win_length: 5

@@ -1,7 +1,7 @@
 [project]
 name = "audio-embeddings"
-version = "0.1.0"
-description = "Add your description here"
+version = "1.0.0"
+description = "Hydra- and Lightning-based training code for self-supervised audio embedding models."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -15,6 +15,7 @@ dependencies = [
     "torch>=2.9.1",
     "torchaudio>=2.9.1",
     "torchmetrics>=1.8.2",
+    "tqdm>=4.66.0",
     "wandb>=0.23.0",
     "h5py>=3.10.0",
     "pandas>=2.2.0",
@@ -33,6 +34,12 @@ dev = [
     "pytest>=8.3.0",
     "pytest-cov>=5.0.0",
 ]
+hear = [
+    "dcase-util>=0.2.20",
+    "scikit-learn>=1.7.0",
+    "scipy>=1.16.0",
+    "sed-eval>=0.2.1",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -41,8 +48,9 @@ markers = [
     "integration: cross-module integration tests",
     "data: tests requiring larger data/tooling setup (excluded by default)",
     "gpu: tests requiring GPU acceleration (excluded by default)",
+    "wsd: optional fast multi-target WSD orchestration tests (excluded by default)",
 ]
-addopts = "-m 'not slow and not data and not gpu'"
+addopts = "-m 'not slow and not data and not gpu and not wsd'"
 filterwarnings = [
     "ignore:GPU available but not used.*:UserWarning",
     "ignore:Starting from v1\\.9\\.0, `tensorboardX` has been removed.*:UserWarning",

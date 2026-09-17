@@ -247,6 +247,7 @@ class YT1BDataModule(L.LightningDataModule):
         target_sample_rate: int = 16000,
         collate_mode: str = "pad",
         decode_window_sec: Optional[float] = None,
+        persistent_workers: bool = False,
     ):
         super().__init__()
         self.save_hyperparameters()
@@ -309,7 +310,9 @@ class YT1BDataModule(L.LightningDataModule):
             shuffle=True,
             num_workers=self.hparams["num_workers"],
             pin_memory=self.hparams["pin_memory"],
-            persistent_workers=self.hparams["num_workers"] > 0,
+            persistent_workers=(
+                self.hparams["num_workers"] > 0 and self.hparams["persistent_workers"]
+            ),
             collate_fn=partial(self.collate_fn, mode=self.hparams["collate_mode"]),
         )
 
@@ -328,7 +331,9 @@ class YT1BDataModule(L.LightningDataModule):
             shuffle=False,
             num_workers=self.hparams["num_workers"],
             pin_memory=self.hparams["pin_memory"],
-            persistent_workers=self.hparams["num_workers"] > 0,
+            persistent_workers=(
+                self.hparams["num_workers"] > 0 and self.hparams["persistent_workers"]
+            ),
             collate_fn=partial(self.collate_fn, mode=self.hparams["collate_mode"]),
         )
 
@@ -344,6 +349,9 @@ class YT1BDataModule(L.LightningDataModule):
             shuffle=False,
             num_workers=self.hparams["num_workers"],
             pin_memory=self.hparams["pin_memory"],
+            persistent_workers=(
+                self.hparams["num_workers"] > 0 and self.hparams["persistent_workers"]
+            ),
             collate_fn=partial(self.collate_fn, mode=self.hparams["collate_mode"]),
         )
 

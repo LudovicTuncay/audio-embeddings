@@ -3,26 +3,37 @@ version: 1
 # Files and directories that are operationally private and should not be
 # propagated to the public mirror.
 remove_paths:
-  - slurm_scripts/
+  - slurm_scripts/.generated/
 
 # Deterministic text substitutions applied before publishing to the public repo.
 replacements:
   - pattern: /lustre/fsmisc/dataset
     replacement: ${oc.env:DATA_ROOT,/path/to/datasets}
     path_globs:
-      - README.md
-      - docs/**/*.md
       - configs/**/*.yaml
       - configs/**/*.yml
+  - pattern: /lustre/fsmisc/dataset
+    replacement: /path/to/datasets
+    path_globs:
+      - README.md
+      - docs/**
+      - scripts/**
+      - slurm_scripts/**
+  - pattern: ojz@h100
+    replacement: YOUR_ACCOUNT
+    path_globs:
+      - README.md
+      - docs/**
+      - slurm_scripts/**
   - pattern: /mnt/ups
     replacement: ${oc.env:UPS_DATA_ROOT,/path/to/ups}
     path_globs:
       - README.md
-      - docs/**/*.md
+      - docs/**
       - configs/**/*.yaml
       - configs/**/*.yml
   - pattern: /lustre/fswork/projects/rech/ojz/umz91bs/audio-embeddings/data/YT-Temporal-1B/
-    replacement: ${oc.env:YT1B_ROOT,/path/to/yt1b}/
+    replacement: /path/to/yt1b/
     path_globs:
       - scripts/clean_yt1b_corrupted_audio.py
 
@@ -31,27 +42,36 @@ blocked_patterns:
   - pattern: /lustre/
     path_globs:
       - README.md
-      - docs/**/*.md
+      - docs/**
       - configs/**/*.yaml
       - configs/**/*.yml
-      - src/**/*.py
+      - src/**
+      - scripts/**
+      - slurm_scripts/**
       - pyproject.toml
   - pattern: /mnt/
     path_globs:
       - README.md
-      - docs/**/*.md
+      - docs/**
       - configs/**/*.yaml
       - configs/**/*.yml
-      - src/**/*.py
+      - src/**
+      - scripts/**
+      - slurm_scripts/**
       - pyproject.toml
-  - pattern: (?i)(api[_-]?key|secret|password)\s*[:=]\s*['\"][^'\"]+['\"]
+  - pattern: ojz@h100
     path_globs:
       - README.md
-      - docs/**/*.md
+      - docs/**
+      - slurm_scripts/**
+  - pattern: (?i)((?<!attention_)api[_-]?key|secret|password)\s*[:=]\s*['\"][^'\"]+['\"]
+    path_globs:
+      - README.md
+      - docs/**
       - configs/**/*.yaml
       - configs/**/*.yml
-      - src/**/*.py
-      - scripts/**/*.py
+      - src/**
+      - scripts/**
       - pyproject.toml
   - pattern: -----BEGIN [A-Z ]*PRIVATE KEY-----
     path_globs:

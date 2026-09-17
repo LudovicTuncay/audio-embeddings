@@ -1,0 +1,23 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_3/default
+  - _self_
+
+tags:
+  [
+    "audioset",
+    "best-rq-2.3",
+    "hmlp",
+    "mask-0.8",
+    "bf16",
+    "masked-token-targets",
+    "cluster GPU",
+  ]
+
+run_name_prefix: best-rq-2-3-hmlp-masked-targets
+
+model:
+  predict_all_tokens: false
+  context_loss:
+    enabled: false

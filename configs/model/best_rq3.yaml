@@ -1,0 +1,79 @@
+_target_: src.models.best_rq3_module.BestRQ3Module
+
+optimizer:
+  _target_: torch.optim.AdamW
+  _partial_: true
+  lr: 1e-4
+  weight_decay: 0.05
+
+warmup_pct: 0.05
+compile: false
+
+ema:
+  enabled: false
+  decay: null
+  decay_numerator: 20.0 # decay rate is 1 - decay_numerator / ( total_steps - warmup_steps )
+  update_every_n_steps: 1
+  use_buffers: true
+
+criterion:
+  _target_: torch.nn.CrossEntropyLoss
+  _partial_: true
+  reduction: mean
+
+codebook_dim: 16
+vocab_size: 8192
+z_loss_weight: 0.0
+
+net:
+  feature_encoder:
+    conv_layers_spec: "[(512, 10, 5)] + [(512, 3, 2)] * 4 + [(512, 2, 2)]"
+    in_channels: 1
+    dropout: 0.0
+    mode: default # choices: "default", "layer_norm"
+    conv_bias: false
+    depthwise: false
+
+  masking:
+    target_masks_per_context: 1 # number of target groups
+    target_prob: 0.5 # probability of masking a target group of tokens (of length target_length)
+    target_length: 5 # number of consecutive tokens to consider
+    distance: 1 # 0 or 1, corresponds to masking or not the tokens influenced by the receptive field of the context tokens.
+
+  sampling:
+    sample_rate: ${data.target_sample_rate}
+    enabled: true
+    num_sections: 8
+    section_seconds: 2.0
+    train_only: true
+    eval_mode: center_single # choices: "center_single"
+    loudness_target_dbfs: -14.0
+    instance_norm: true
+
+  encoder:
+    embed_dim: 768
+    depth: 12
+    num_heads: 12
+    mlp_ratio: 4.0
+    qkv_bias: true
+    drop_rate: 0.0
+    attn_drop_rate: 0.0
+    drop_path_rate: 0.1
+    num_patches: 199
+    img_size: [1, 199]
+    patch_size: [1, 1]
+    pos_embed_type: "rope" # choices: "rope", "sincos", "learnable"
+
+  predictor:
+    embed_dim: 768
+    depth: 4
+    num_heads: 12
+    mlp_ratio: 4.0
+    qkv_bias: true
+    drop_rate: 0.0
+    attn_drop_rate: 0.0
+    drop_path_rate: 0.0
+    num_patches: 199
+    img_size: [1, 199]
+    patch_size: [1, 1]
+    pos_embed_type: "rope" # choices: "rope", "sincos", "learnable"

@@ -1,0 +1,25 @@
+# @package _global_
+
+defaults:
+  - override /model: rqa_jepa
+  - override /trainer: gpu
+  - override /logger: wandb
+  - override /callbacks: default
+
+trainer:
+  max_steps: 200000
+
+experiment_batch_size: 256
+experiment_num_workers: ${oc.decode:${oc.env:SLURM_CPUS_PER_TASK}}
+
+logger:
+  wandb:
+    offline: True
+    log_model: False
+
+callbacks:
+  rich_progress_bar:
+    _target_: src.callbacks.rich_progress_bar.TargetStepsTQDMProgressBar
+
+  wandb_offline_checkpoint:
+    _target_: src.callbacks.wandb_callbacks.WandbOfflineCheckpointCallback

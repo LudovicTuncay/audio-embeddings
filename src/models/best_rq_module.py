@@ -4,11 +4,18 @@ import torch.nn.functional as F
 import lightning as L
 from typing import Any, Dict, Tuple
 
-from src.models.components.spectrogram import Spectrogram
+from src.models.components.anisotropy import log_validation_sigreg
+from src.models.components.codebook_usage import init_codebook_usage
+from src.models.components.codebook_usage import log_validation_codebook_usage
+from src.models.components.codebook_usage import reset_validation_codebook_usage
+from src.models.components.codebook_usage import update_validation_codebook_usage
 from src.models.components.masking import MaskingGenerator
 from src.models.components.patch_embed import PatchEmbed
-from src.models.components.vit import ViT
 from src.models.components.random_projection_quantizer import RandomProjectionQuantizer
+from src.models.components.spectrogram import Spectrogram
+from src.models.components.vit import ViT
+from src.models.components.vit import vit_config_with_patch_geometry
+from src.models.compile_utils import compile_named_modules_for_fit
 from src.utils.lr_schedulers import LinearWarmupCosineDecay
 
 
@@ -37,6 +44,7 @@ class BestRQModule(L.LightningModule):
         spectrogram_adjustment_mode: str = "pad",
         codebook_dim: int = 16,
         vocab_size: int = 8192,
+        compile: bool = False,
     ):
         super().__init__()
         self.save_hyperparameters(logger=False, ignore=["net", "optimizer"])
@@ -55,7 +63,12 @@ class BestRQModule(L.LightningModule):
         self.mask_generator = MaskingGenerator(**net.get("masking", {}))
 
         # Encoder (ViT)
-        self.encoder = ViT(**net.get("encoder", {}))
+        encoder_config = vit_config_with_patch_geometry(
+            net.get("encoder", {}),
+            img_size=self.patch_embed.img_size,
+            patch_size=self.patch_embed.patch_size,
+        )
+        self.encoder = ViT(**encoder_config)
 
         # Mask Token
         encoder_dim = net.get("encoder", {}).get("embed_dim", 768)
@@ -80,6 +93,20 @@ class BestRQModule(L.LightningModule):
 
         # Loss
         self.criterion = nn.CrossEntropyLoss()
+        init_codebook_usage(self, vocab_size=vocab_size)
+        self._compiled_for_fit = False
+
+    def setup(self, stage: str | None = None) -> None:
+        compile_named_modules_for_fit(
+            self,
+            stage=stage,
+            module_names=(
+                "spectrogram",
+                "patch_embed",
+                "encoder",
+                "output_proj",
+            ),
+        )
 
     def _adjust_spectrogram(self, spec: torch.Tensor) -> torch.Tensor:
         """
@@ -146,60 +173,62 @@ class BestRQModule(L.LightningModule):
         """
         Forward pass for inference/eval. Returns encoder representation.
         """
-        patches, grid_size = self._process_audio(x)
-        x = self.encoder(patches, grid_size=grid_size)
-        return x
+        return self.profile_encoder_only(x)
+
+    def profile_encoder_only(self, waveform: torch.Tensor) -> torch.Tensor:
+        patches, grid_size = self._process_audio(waveform)
+        return self.encoder(patches, grid_size=grid_size)
+
+    def profile_train_forward_no_mask(self, waveform: torch.Tensor) -> torch.Tensor:
+        patches, grid_size = self._process_audio(waveform)
+        encoder_out = self.encoder(patches, grid_size=grid_size)
+        return encoder_out.sum()
+
+    def profile_train_loss(self, waveform: torch.Tensor) -> torch.Tensor:
+        patches, current_grid_size = self._process_audio(waveform)
+        bsz, num_patches, embed_dim = patches.shape
+
+        mask = self.mask_generator(1, device=self.device, grid_size=current_grid_size)
+        mask = mask.expand(bsz, -1)
+
+        encoder_input = patches.clone()
+        mask_tokens_expanded = self.mask_token.to(dtype=encoder_input.dtype).expand(
+            bsz,
+            num_patches,
+            embed_dim,
+        )
+        mask_bool = mask.bool()
+        encoder_input[mask_bool] = mask_tokens_expanded[mask_bool]
+
+        encoder_out = self.encoder(encoder_input, grid_size=current_grid_size)
+
+        with torch.no_grad():
+            spec = self.spectrogram(waveform)
+            spec = self._adjust_spectrogram(spec)
+            raw_patches = self._get_raw_patches(spec)
+
+            m = mask[0]
+            mask_indices = torch.nonzero(m).flatten()
+            target_input = raw_patches[:, mask_indices, :]
+            targets = self.quantizer(target_input)
+
+        predictions = encoder_out[:, mask_indices, :]
+        logits = self.output_proj(predictions)
+        return self.criterion(logits.reshape(-1, self.vocab_size), targets.reshape(-1))
 
     def training_step(self, batch: Dict[str, Any], batch_idx: int) -> torch.Tensor:
         waveform = batch["waveform"]
-
-        # 1. Process Audio
-        patches, current_grid_size = self._process_audio(waveform)
-        B, N, D = patches.shape
-
-        # 2. Generate Mask
-        mask = self.mask_generator(1, device=self.device, grid_size=current_grid_size)
-        mask = mask.expand(B, -1)  # [B, N]
-
-        # 3. Prepare Inputs (Encoder sees full sequence with mask tokens)
-        encoder_input = patches.clone()
-        mask_tokens_expanded = self.mask_token.expand(B, N, -1)
-
-        # Replace masked patches with mask tokens
-        mask_bool = mask.bool()  # [B, N]
-        encoder_input[mask_bool] = mask_tokens_expanded[mask_bool]
-
-        # 4. Encoder Forward
-        # We pass the full sequence.
-        # For RoPE, pos_ids are auto-generated as 0..N-1 if None, which matches the grid layout.
-        encoder_out = self.encoder(
-            encoder_input, grid_size=current_grid_size
-        )  # [B, N, D]
-
-        # 5. Get Targets (Quantized Raw Patches)
-        with torch.no_grad():
-            # Re-compute spec for raw patches
-            spec = self.spectrogram(waveform)
-            spec = self._adjust_spectrogram(spec)
-            raw_patches = self._get_raw_patches(spec)  # [B, N, raw_dim]
-
-            # Select masked patches for targets
-            m = mask[0]
-            mask_indices = torch.nonzero(m).flatten()
-
-            target_input = raw_patches[:, mask_indices, :]  # [B, N_mask, raw_dim]
-            targets = self.quantizer(target_input)  # [B, N_mask]
-
-        # 6. Get Predictions
-        # Select masked outputs
-        predictions = encoder_out[:, mask_indices, :]  # [B, N_mask, D]
-        logits = self.output_proj(predictions)  # [B, N_mask, vocab_size]
-
-        # 7. Loss
-        loss = self.criterion(logits.reshape(-1, self.vocab_size), targets.reshape(-1))
+        loss = self.profile_train_loss(waveform)
+        bsz = waveform.shape[0]
 
         self.log(
-            "train/loss", loss, on_step=True, on_epoch=True, prog_bar=True, batch_size=B
+            "train/loss",
+            loss,
+            on_step=True,
+            on_epoch=True,
+            prog_bar=True,
+            batch_size=bsz,
+            sync_dist=True,
         )
         return loss
 
@@ -213,7 +242,11 @@ class BestRQModule(L.LightningModule):
         mask = mask.expand(B, -1)
 
         encoder_input = patches.clone()
-        mask_tokens_expanded = self.mask_token.expand(B, N, -1)
+        mask_tokens_expanded = self.mask_token.to(dtype=encoder_input.dtype).expand(
+            B,
+            N,
+            -1,
+        )
         mask_bool = mask.bool()
         encoder_input[mask_bool] = mask_tokens_expanded[mask_bool]
 
@@ -234,11 +267,25 @@ class BestRQModule(L.LightningModule):
         logits = self.output_proj(predictions)
 
         loss = self.criterion(logits.reshape(-1, self.vocab_size), targets.reshape(-1))
+        update_validation_codebook_usage(self, targets)
 
         self.log(
-            "val/loss", loss, on_step=False, on_epoch=True, prog_bar=True, batch_size=B
+            "val/loss",
+            loss,
+            on_step=False,
+            on_epoch=True,
+            prog_bar=True,
+            batch_size=B,
+            sync_dist=True,
         )
+        log_validation_sigreg(self, encoder_out[:, ~m, :], batch_size=B)
         return loss
+
+    def on_validation_epoch_start(self) -> None:
+        reset_validation_codebook_usage(self)
+
+    def on_validation_epoch_end(self) -> None:
+        log_validation_codebook_usage(self)
 
     def test_step(self, batch: Dict[str, Any], batch_idx: int) -> torch.Tensor:
         return self.validation_step(batch, batch_idx)

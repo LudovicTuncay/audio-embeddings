@@ -1,5 +1,10 @@
-import os
 import glob
+import hashlib
+import json
+import os
+import subprocess
+from pathlib import Path
+
 import torch
 from lightning.pytorch.callbacks import Callback
 from lightning.pytorch.utilities import rank_zero_only
@@ -7,20 +12,121 @@ from lightning_utilities.core.rank_zero import rank_zero_warn
 from safetensors.torch import save_file
 
 
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(8 * 1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def convert_checkpoint_to_safetensors(
+    checkpoint_path: Path,
+    safetensors_path: Path | None = None,
+) -> Path:
+    """Convert a Lightning checkpoint to a weights-only safetensors file."""
+
+    checkpoint_path = Path(checkpoint_path)
+    safetensors_path = (
+        Path(safetensors_path)
+        if safetensors_path is not None
+        else checkpoint_path.with_suffix(".safetensors")
+    )
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+    state_dict = checkpoint.get("state_dict", checkpoint)
+    provenance = checkpoint.get("hear_provenance", {})
+    metadata = {str(key): str(value) for key, value in provenance.items()}
+    if "global_step" in checkpoint:
+        metadata["global_step"] = str(checkpoint["global_step"])
+    clean_state_dict = {
+        key: value.detach().clone().contiguous()
+        for key, value in state_dict.items()
+        if isinstance(value, torch.Tensor)
+    }
+
+    safetensors_path.parent.mkdir(parents=True, exist_ok=True)
+    save_file(clean_state_dict, safetensors_path, metadata=metadata)
+    sidecar = {
+        **metadata,
+        "checkpoint_filename": checkpoint_path.name,
+        "checkpoint_sha256": _sha256(checkpoint_path),
+        "safetensors_filename": safetensors_path.name,
+        "safetensors_sha256": _sha256(safetensors_path),
+    }
+    Path(f"{safetensors_path}.provenance.json").write_text(
+        json.dumps(sidecar, indent=2, sort_keys=True) + "\n"
+    )
+    return safetensors_path
+
+
 class SafetensorsCallback(Callback):
     """
-    Callback to save a corresponding .safetensors file whenever a .ckpt is saved.
-    This allows for safe sharing of weights while keeping the full .ckpt (with optimizer state)
-    local for resuming training.
+    Export saved checkpoints at fit end and optionally at training epoch end.
+
+    Full .ckpt files retain optimizer state for resuming training. Disabling
+    epoch-end exports defers weight conversion and hashing until finalization.
     """
 
-    def __init__(self, cleanup_orphan_safetensors: bool = False) -> None:
+    def __init__(
+        self,
+        cleanup_orphan_safetensors: bool = False,
+        export_on_train_epoch_end: bool = True,
+    ) -> None:
         self.cleanup_orphan_safetensors = cleanup_orphan_safetensors
+        self.export_on_train_epoch_end = export_on_train_epoch_end
 
     @rank_zero_only
     def on_train_epoch_end(self, trainer, pl_module):
-        if trainer.checkpoint_callback:
+        if self.export_on_train_epoch_end and trainer.checkpoint_callback:
             self._convert_checkpoints(trainer.checkpoint_callback.dirpath)
+
+    def on_save_checkpoint(self, trainer, pl_module, checkpoint):
+        checkpoint["hear_provenance"] = self._training_provenance(trainer, pl_module)
+
+    @staticmethod
+    def _training_provenance(trainer, pl_module):
+        run_name = None
+        for logger in getattr(trainer, "loggers", ()):
+            name = getattr(logger, "name", None)
+            if isinstance(name, str) and name:
+                run_name = name
+                break
+        sample_rate = None
+        if hasattr(pl_module, "spectrogram"):
+            sample_rate = getattr(pl_module.spectrogram.mel_spec, "sample_rate", None)
+        if sample_rate is None and hasattr(pl_module, "section_sampler"):
+            sample_rate = getattr(pl_module.section_sampler, "sample_rate", None)
+        try:
+            revision = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                capture_output=True,
+                check=False,
+                text=True,
+            ).stdout.strip()
+        except OSError:
+            revision = ""
+        hydra_config_name = ""
+        hydra_overrides = "[]"
+        try:
+            from hydra.core.hydra_config import HydraConfig
+
+            if HydraConfig.initialized():
+                hydra_config = HydraConfig.get()
+                hydra_config_name = str(hydra_config.job.config_name or "")
+                hydra_overrides = json.dumps(list(hydra_config.overrides.task))
+        except (AttributeError, TypeError, ValueError):
+            pass
+        return {
+            "wandb_run_name": run_name or "",
+            "model_target": (
+                f"{pl_module.__class__.__module__}.{pl_module.__class__.__name__}"
+            ),
+            "model_sample_rate": "" if sample_rate is None else str(sample_rate),
+            "global_step": str(getattr(trainer, "global_step", "")),
+            "git_revision": revision,
+            "hydra_config_name": hydra_config_name,
+            "hydra_overrides": hydra_overrides,
+        }
 
     @rank_zero_only
     def on_fit_end(self, trainer, pl_module):
@@ -44,6 +150,9 @@ class SafetensorsCallback(Callback):
                 if base_name not in ckpt_stems:
                     try:
                         os.remove(safetensors_path)
+                        Path(f"{safetensors_path}.provenance.json").unlink(
+                            missing_ok=True
+                        )
                     except OSError as exc:
                         rank_zero_warn(
                             f"Failed to remove orphan safetensors file {safetensors_path}: {exc}"
@@ -66,27 +175,11 @@ class SafetensorsCallback(Callback):
 
             if should_convert:
                 try:
-                    # Load checkpoint (CPU)
-                    # We accept "unsafe" load here because we created these files locally
-                    checkpoint = torch.load(
-                        ckpt_path, map_location="cpu", weights_only=False
+                    # We accept unsafe loading here because training produced this file.
+                    convert_checkpoint_to_safetensors(
+                        Path(ckpt_path),
+                        Path(sf_path),
                     )
-
-                    # Extract state_dict
-                    if "state_dict" in checkpoint:
-                        state_dict = checkpoint["state_dict"]
-                    else:
-                        state_dict = checkpoint
-
-                    # Filter out non-tensor values just in case
-                    clean_state_dict = {
-                        k: v
-                        for k, v in state_dict.items()
-                        if isinstance(v, torch.Tensor)
-                    }
-
-                    # Save as safetensors
-                    save_file(clean_state_dict, sf_path)
 
                 except Exception as e:
                     rank_zero_warn(f"Failed to convert {ckpt_path} to safetensors: {e}")

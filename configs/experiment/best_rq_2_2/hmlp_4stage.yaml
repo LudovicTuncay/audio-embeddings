@@ -1,0 +1,28 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_2/default
+  - _self_
+
+tags:
+  [
+    "audioset",
+    "best-rq-2.2",
+    "hmlp",
+    "hmlp-4stage",
+    "fitted-kmeans",
+    "modern-vit",
+    "xares",
+    "cluster GPU",
+  ]
+
+run_name_prefix: best-rq-2-2-hmlp-4stage
+
+model:
+  net:
+    patch_embed:
+      hmlp_kernel_schedule:
+        - [4, 1]
+        - [4, 2]
+        - [4, 2]
+        - [2, 1]

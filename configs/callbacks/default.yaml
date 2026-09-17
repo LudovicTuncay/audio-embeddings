@@ -1,4 +1,5 @@
 defaults:
+  - flops_profiler
   - model_checkpoint
   - model_summary
   - rich_progress_bar
@@ -8,7 +9,7 @@ model_checkpoint:
   dirpath: ${paths.output_dir}/checkpoints
   filename: "best-step-{step:06d}"
   monitor: "val/loss"
-  mode: "min"
+  mode: "min" # choices: "min", "max"
   save_last: True
   save_weights_only: False
   save_top_k: 0
@@ -28,6 +29,9 @@ model_summary:
 
 device_stats:
   _target_: lightning.pytorch.callbacks.DeviceStatsMonitor
+
+throughput:
+  _target_: src.callbacks.throughput_callback.ThroughputCallback
 
 visualization:
   _target_: src.callbacks.visualization_callback.VisualizationCallback

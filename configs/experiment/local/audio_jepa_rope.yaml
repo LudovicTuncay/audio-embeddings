@@ -1,8 +1,5 @@
 # @package _global_
 
-# to execute this experiment run:
-# python train.py experiment=audioset_rope
-
 defaults:
   - override /data: audioset
   - override /model: audio_jepa
@@ -31,6 +28,6 @@ logger:
 model:
   net:
     encoder:
-      pos_embed_type: rope
+      pos_embed_type: rope # choices: "rope", "sincos", "learnable"
     predictor:
-      pos_embed_type: rope
+      pos_embed_type: rope # choices: "rope", "sincos", "learnable"

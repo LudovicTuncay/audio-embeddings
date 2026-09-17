@@ -1,0 +1,11 @@
+# @package _global_
+
+defaults:
+  - /experiment/audio_jepa/ICME/default
+  - _self_
+
+tags: ["audioset", "audio-jepa", "icme", "warmup-1k", "cluster"]
+run_name_prefix: audio-jepa-icme-warmup1k
+
+model:
+  warmup_pct: 0.01

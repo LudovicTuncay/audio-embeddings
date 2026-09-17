@@ -7,7 +7,7 @@ defaults:
   - data: audioset
   - model: audio_jepa
   - callbacks: default
-  - logger: null # set logger here or use command line (e.g. `python train.py logger=tensorboard`)
+  - logger: null # set logger here or use command line (e.g. `python train.py logger=csv`)
   - trainer: default
   - paths: default
   - extras: default

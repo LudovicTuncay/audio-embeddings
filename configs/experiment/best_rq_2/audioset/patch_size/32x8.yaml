@@ -1,0 +1,21 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/audioset/default
+  - _self_
+
+tags: ["audioset", "best-rq-2", "patch32x8", "cluster"]
+
+model:
+  net:
+    patch_embed:
+      patch_size: [32, 8]
+
+    masking:
+      patch_size: [32, 8]
+
+    encoder:
+      num_patches: 128
+
+    predictor:
+      num_patches: 128

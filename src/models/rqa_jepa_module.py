@@ -5,6 +5,7 @@ import torch.nn.functional as F
 from typing import Any, Dict, Optional, Tuple
 
 from src.models.audio_jepa_module import AudioJEPAModule
+from src.models.components.anisotropy import log_validation_sigreg
 from src.models.components.random_projection_quantizer import RandomProjectionQuantizer
 
 
@@ -46,6 +47,7 @@ class RQAJEPAModule(AudioJEPAModule):
         codebook_dim: int = 16,
         vocab_size: int = 8192,
         rq_input_type: str = "teacher",
+        compile: bool = False,
     ):
         super().__init__(
             optimizer=optimizer,
@@ -57,6 +59,7 @@ class RQAJEPAModule(AudioJEPAModule):
             ema_anneal_end_step=ema_anneal_end_step,
             spectrogram_adjustment_mode=spectrogram_adjustment_mode,
             criterion=jepa_criterion,  # Pass jepa_criterion as criterion to base class
+            compile=compile,
         )
         self.save_hyperparameters(
             logger=False, ignore=["jepa_criterion", "rq_criterion", "net", "optimizer"]
@@ -179,56 +182,80 @@ class RQAJEPAModule(AudioJEPAModule):
 
     def training_step(self, batch: Dict[str, Any], batch_idx: int) -> torch.Tensor:
         waveform = batch["waveform"]
+        self._update_teacher()
+        loss, jepa_loss, rq_loss = self.profile_train_loss_components(waveform)
+        bsz = waveform.shape[0]
 
+        self.log(
+            "train/loss",
+            loss,
+            on_step=True,
+            on_epoch=True,
+            prog_bar=True,
+            batch_size=bsz,
+            sync_dist=True,
+        )
+        self.log(
+            "train/jepa_loss",
+            jepa_loss,
+            on_step=True,
+            on_epoch=True,
+            batch_size=bsz,
+            sync_dist=True,
+        )
+        self.log(
+            "train/rq_loss",
+            rq_loss,
+            on_step=True,
+            on_epoch=True,
+            batch_size=bsz,
+            sync_dist=True,
+        )
+        return loss
+
+    def profile_train_loss_components(
+        self,
+        waveform: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         patches, current_grid_size = self._process_audio(waveform)
-        B, N, D = patches.shape
+        bsz = patches.shape[0]
 
         mask = self.mask_generator(1, device=self.device, grid_size=current_grid_size)
-        mask = mask.expand(B, -1)
+        mask = mask.expand(bsz, -1)
 
         student_out = self.compute_student(patches, mask, current_grid_size)
         predictions_raw = self.compute_predictor(student_out, mask, current_grid_size)
 
-        self._update_teacher()
-
         with torch.no_grad():
             teacher_full = self.teacher(patches, grid_size=current_grid_size)
 
-        # Prepare targets and logits for RQA-JEPA
         m = mask[0]
         mask_indices = torch.nonzero(m).flatten()
+        teacher_targets = teacher_full[:, mask_indices, :]
 
-        # Teacher targets always needed for JEPA loss
-        teacher_targets = teacher_full[:, mask_indices, :]  # [B, N_mask, encoder_dim]
-
-        # RQ Targets (Quantized)
         with torch.no_grad():
-            # Need spec for 'spectrogram' mode
             spec = None
             if self.rq_input_type == "spectrogram":
-                # Re-compute spectrogram as we don't have it exposed from _process_audio
                 spec = self.spectrogram(waveform)
                 spec = self._adjust_spectrogram(spec)
 
             rq_targets_input = self._get_rq_targets_input(
-                spec, teacher_full, mask_indices
+                spec,
+                teacher_full,
+                mask_indices,
             )
-            rq_targets = self.quantizer(rq_targets_input)  # [B, N_mask]
+            rq_targets = self.quantizer(rq_targets_input)
 
-        # RQ Logits
-        rq_logits = self.rq_proj(predictions_raw)  # [B, N_mask, vocab_size]
-
-        loss, jepa_loss, rq_loss = self._calculate_combined_loss(
-            predictions_raw, teacher_targets, rq_logits, rq_targets
+        rq_logits = self.rq_proj(predictions_raw)
+        return self._calculate_combined_loss(
+            predictions_raw,
+            teacher_targets,
+            rq_logits,
+            rq_targets,
         )
 
-        self.log(
-            "train/loss", loss, on_step=True, on_epoch=True, prog_bar=True, batch_size=B
-        )
-        self.log(
-            "train/jepa_loss", jepa_loss, on_step=True, on_epoch=True, batch_size=B
-        )
-        self.log("train/rq_loss", rq_loss, on_step=True, on_epoch=True, batch_size=B)
+    def profile_train_loss(self, waveform: torch.Tensor) -> torch.Tensor:
+        loss, _, _ = self.profile_train_loss_components(waveform)
         return loss
 
     def validation_step(self, batch: Dict[str, Any], batch_idx: int) -> torch.Tensor:
@@ -274,8 +301,29 @@ class RQAJEPAModule(AudioJEPAModule):
             )
 
         self.log(
-            "val/loss", loss, on_step=False, on_epoch=True, prog_bar=True, batch_size=B
+            "val/loss",
+            loss,
+            on_step=False,
+            on_epoch=True,
+            prog_bar=True,
+            batch_size=B,
+            sync_dist=True,
         )
-        self.log("val/jepa_loss", jepa_loss, on_step=False, on_epoch=True, batch_size=B)
-        self.log("val/rq_loss", rq_loss, on_step=False, on_epoch=True, batch_size=B)
+        self.log(
+            "val/jepa_loss",
+            jepa_loss,
+            on_step=False,
+            on_epoch=True,
+            batch_size=B,
+            sync_dist=True,
+        )
+        self.log(
+            "val/rq_loss",
+            rq_loss,
+            on_step=False,
+            on_epoch=True,
+            batch_size=B,
+            sync_dist=True,
+        )
+        log_validation_sigreg(self, student_out, batch_size=B)
         return loss

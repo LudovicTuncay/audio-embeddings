@@ -1,0 +1,8 @@
+# @package _global_
+
+defaults:
+  - /experiment/audio_jepa/ICME/default
+  - _self_
+
+tags: ["audioset", "audio-jepa", "icme", "patch-mel16-time16", "cluster"]
+run_name_prefix: audio-jepa-icme-patch-16-by-16

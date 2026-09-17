@@ -1,0 +1,13 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/audioset/default
+  - override /trainer: ddp
+
+tags: ["audioset", "best-rq-2", "1m", "128bs", "4GPU", "cluster GPU"]
+
+trainer:
+  max_steps: 1000000
+
+data:
+  batch_size: 128

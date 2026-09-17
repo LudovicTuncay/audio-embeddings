@@ -1,0 +1,17 @@
+# @package _global_
+
+defaults:
+  - /callbacks/ema_weight_averaging
+  - /experiment/best_rq_2/default
+  - override /data: yt1b
+
+tags: ["yt1b", "best-rq-2", "ema", "cluster GPU"]
+
+trainer:
+  max_steps: 600000
+
+model:
+  warmup_pct: 0.03
+  ema:
+    enabled: true
+    decay_numerator: 40.0

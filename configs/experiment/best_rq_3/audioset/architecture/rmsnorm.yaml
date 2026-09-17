@@ -1,0 +1,14 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_3/audioset/default
+  - _self_
+
+tags: ["audioset", "best-rq-3", "rmsnorm", "cluster GPU"]
+
+model:
+  net:
+    encoder:
+      norm_type: "rmsnorm" # choices: "layernorm", "rmsnorm"
+    predictor:
+      norm_type: "rmsnorm" # choices: "layernorm", "rmsnorm"

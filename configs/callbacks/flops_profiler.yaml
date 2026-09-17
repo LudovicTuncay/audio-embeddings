@@ -1,0 +1,8 @@
+# FLOPs profiling runs only for single-process training. Distributed runs skip
+# this callback to avoid rank-asymmetric model execution and collective mismatch.
+flops_profiler:
+  _target_: src.callbacks.flops_profiler_callback.FlopsProfilerCallback
+  duration_seconds: 10.0
+  batch_size: 1
+  include_backward: True
+  fail_on_error: False

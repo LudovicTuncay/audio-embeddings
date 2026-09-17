@@ -1,0 +1,10 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/best
+  - _self_
+
+tags: ["audioset", "best-rq-2", "best", "z-loss", "cluster GPU"]
+
+model:
+  z_loss_weight: 1e-4

@@ -1,0 +1,12 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/audioset/default
+  - _self_
+
+tags: ["audioset", "best-rq-2", "masking", "red-noise", "cluster GPU"]
+
+model:
+  net:
+    masking:
+      noise_type: red # choices: "white", "blue", "red", "perlin", "clustered"

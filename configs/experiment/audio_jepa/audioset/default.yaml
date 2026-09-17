@@ -1,0 +1,12 @@
+# @package _global_
+
+defaults:
+  - /experiment/audio_jepa/default
+  - override /data: audioset
+
+tags: ["audioset", "jepa", "baseline", "cluster"]
+
+data:
+  data_dir: ${paths.data_dir}
+  train_h5: AudioSet/full_unbal_bal_train_wav.h5
+  val_h5: AudioSet/eval_soxrhq.h5

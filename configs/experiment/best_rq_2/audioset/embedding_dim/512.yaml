@@ -1,0 +1,20 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/audioset/default
+  - _self_
+
+tags: ["audioset", "best-rq-2", "embed_dim512", "cluster"]
+
+model:
+  net:
+    patch_embed:
+      embed_dim: 512
+
+    encoder:
+      embed_dim: 512
+      num_heads: 8
+
+    predictor:
+      embed_dim: 512
+      num_heads: 8

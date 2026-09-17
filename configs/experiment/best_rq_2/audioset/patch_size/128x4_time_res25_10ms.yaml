@@ -1,0 +1,21 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/audioset/time_resolution/25_10ms
+  - _self_
+
+tags: ["audioset", "best-rq-2", "patch128x4", "time_res25_10ms", "cluster"]
+
+model:
+  net:
+    patch_embed:
+      patch_size: [128, 4]
+
+    masking:
+      patch_size: [128, 4]
+
+    encoder:
+      num_patches: 248
+
+    predictor:
+      num_patches: 248

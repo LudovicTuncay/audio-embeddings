@@ -1,0 +1,25 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/audioset/default
+  - _self_
+
+tags: ["audioset", "best-rq-2", "time_res2x", "cluster"]
+
+model:
+  net:
+    spectrogram:
+      win_length_ms: 64
+      hop_length_ms: 19.53125
+
+    patch_embed:
+      img_size: [128, 512]
+
+    masking:
+      input_size: [128, 512]
+
+    encoder:
+      num_patches: 256
+
+    predictor:
+      num_patches: 256

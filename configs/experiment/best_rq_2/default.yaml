@@ -1,0 +1,32 @@
+# @package _global_
+
+defaults:
+  - override /model: best_rq2
+  - override /trainer: gpu
+  - override /logger: wandb
+  - _self_
+
+trainer:
+  max_steps: 200000
+
+model:
+  net:
+    encoder:
+      pos_embed_type: sincos
+    predictor:
+      pos_embed_type: sincos
+
+experiment_batch_size: 256
+experiment_num_workers: ${oc.decode:${oc.env:SLURM_CPUS_PER_TASK}}
+
+logger:
+  wandb:
+    offline: True
+    log_model: False
+
+callbacks:
+  rich_progress_bar:
+    _target_: src.callbacks.rich_progress_bar.TargetStepsTQDMProgressBar
+
+  wandb_offline_checkpoint:
+    _target_: src.callbacks.wandb_callbacks.WandbOfflineCheckpointCallback

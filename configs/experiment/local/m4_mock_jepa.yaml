@@ -1,8 +1,5 @@
 # @package _global_
 
-# to execute this experiment run:
-# python train.py experiment=local/m4_mock_jepa
-
 defaults:
   - override /data: mock_audioset
   - override /model: audio_jepa
@@ -17,7 +14,7 @@ tags: ["mock", "jepa", "local", "mps"]
 trainer:
   # devices: 1 # set in trainer/mps.yaml
   max_steps: 100
-  log_every_n_steps: 1
+  log_every_n_steps: 10
   val_check_interval: 50
   limit_val_batches: 5
 

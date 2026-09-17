@@ -1,0 +1,88 @@
+# @package _global_
+
+defaults:
+  - override /data: yt1b
+  - override /model: best_rq2
+  - override /trainer: gpu
+  - override /callbacks: none
+  - override /logger: wandb
+  - _self_
+
+tags: ["smoke", "yt1b", "webdataset", "best-rq-2.2", "hmlp", "bf16"]
+run_name_prefix: smoke-best-rq-2-2
+test: false
+
+logger:
+  wandb:
+    offline: true
+    log_model: false
+
+trainer:
+  max_steps: 3
+  max_epochs: 1
+  precision: bf16-mixed
+  limit_train_batches: 3
+  limit_val_batches: 1
+  num_sanity_val_steps: 1
+  enable_checkpointing: false
+
+data:
+  batch_size: 4
+  num_workers: 2
+
+model:
+  _target_: src.models.best_rq22_module.BestRQ22Module
+  codebook_dim: 8
+  vocab_size: 64
+  z_loss_weight: 1e-4
+  quantizer:
+    type: random
+    artifact_path: null
+  net:
+    spectrogram:
+      n_fft: 256
+      win_length_ms: 16
+      hop_length_ms: 4
+      n_mels: 16
+    patch_embed:
+      img_size: [16, 16]
+      patch_size: [4, 4]
+      embed_dim: 32
+      stem_type: hmlp
+      hmlp_kernel_schedule:
+        - [2, 2]
+        - [2, 2]
+      bias: false
+    masking:
+      input_size: [16, 16]
+      patch_size: [4, 4]
+    encoder:
+      embed_dim: 32
+      depth: 1
+      num_heads: 4
+      mlp_ratio: 2.0
+      qkv_bias: false
+      num_patches: 16
+      pos_embed_type: rope
+      rope_mode: 1d
+      norm_type: rmsnorm
+      mlp_type: swiglu
+      proj_bias: false
+      mlp_bias: false
+      qk_norm: true
+      qk_norm_type: layernorm
+    predictor:
+      embed_dim: 32
+      depth: 1
+      num_heads: 4
+      mlp_ratio: 2.0
+      qkv_bias: false
+      num_patches: 16
+      pos_embed_type: rope
+      rope_mode: 1d
+      norm_type: rmsnorm
+      mlp_type: swiglu
+      proj_bias: false
+      mlp_bias: false
+      qk_norm: true
+      qk_norm_type: layernorm

@@ -1,4 +1,4 @@
-# Releasing to the Public Mirror
+# Private Development and Public Releases
 
 This repository uses a private-first workflow:
 
@@ -6,7 +6,44 @@ This repository uses a private-first workflow:
 - `public` is the public mirror repository.
 - Public publishes are release-gated from `release/*` branches only.
 
-## 1) One-time migration setup
+Slurm templates are included in public releases with account and dataset-path
+placeholders. Generated job scripts under `slurm_scripts/.generated/` remain
+private. Training submissions accept `--account` or `SLURM_ACCOUNT`; standalone
+jobs accept `sbatch --account=<your-account>`.
+
+## 1) One-time setup on a new machine
+
+All machines that can access your GitHub account can work with the private repo.
+
+Fresh clone (recommended):
+
+```bash
+gh auth login
+git clone https://github.com/LudovicTuncay/audio-embeddings-private.git audio-embeddings
+cd audio-embeddings
+git remote add public https://github.com/LudovicTuncay/audio-embeddings.git
+git config core.hooksPath .githooks
+uv sync --all-groups
+```
+
+Notes:
+
+- Without the explicit folder argument (`audio-embeddings`), git will create
+  `audio-embeddings-private`.
+- Keep `origin` pointing to private and `public` pointing to the public mirror.
+
+Verify:
+
+```bash
+git remote -v
+```
+
+Expected:
+
+- `origin` -> `audio-embeddings-private`
+- `public` -> `audio-embeddings`
+
+## 2) One-time migration setup for an existing clone
 
 Run these from a clean working tree.
 
@@ -29,7 +66,28 @@ Expected:
 - `origin` points to `audio-embeddings-private`.
 - `public` points to `audio-embeddings`.
 
-## 2) Security gate before first release
+## 3) Normal day-to-day development (private repo)
+
+```bash
+# Sync private master
+git checkout master
+git pull origin master
+
+# Create a feature branch
+git checkout -b feat/<topic>
+
+# Develop and run checks
+uv run --group dev pytest
+
+# Commit and push to private
+git add <files>
+git commit -m "type(scope): message"
+git push -u origin feat/<topic>
+```
+
+Then open a PR into private `master` and merge there.
+
+## 4) Security gate before first release (and periodically)
 
 Run a full-history secret scan before the first public publish from private.
 
@@ -45,18 +103,19 @@ If a real credential leak is found:
 3. Re-scan until clean.
 4. Only then continue with public publishing.
 
-## 3) Cut a release branch in private
+## 5) Cut a release branch in private
 
 ```bash
 git checkout master
 git pull origin master
 git checkout -b release/v0.2.0
+git push -u origin release/v0.2.0
 ```
 
 `scripts/publish_public.sh` requires the current branch name to match
 `release/<version>` exactly.
 
-## 4) Dry-run publication
+## 6) Dry-run publication
 
 ```bash
 scripts/publish_public.sh v0.2.0 --dry-run
@@ -72,7 +131,7 @@ What this does:
 
 No push or tag occurs in dry-run mode.
 
-## 5) Publish for real
+## 7) Publish for real
 
 ```bash
 scripts/publish_public.sh v0.2.0
@@ -83,7 +142,7 @@ This pushes:
 - The sanitized commit to `public/master`.
 - Annotated tag `v0.2.0` to `public`.
 
-## 6) OSS intake loop (public-first triage)
+## 8) OSS intake loop (public-first triage)
 
 Public repository labels:
 
@@ -98,7 +157,7 @@ Workflow:
 3. Port accepted change into private `master` (for example with `cherry-pick`).
 4. Include that port in the next `release/<version>` publish.
 
-## 7) Recommended branch protections
+## 9) Branch protection notes
 
 Private repository (`origin`, branch `master`):
 
@@ -108,5 +167,10 @@ Private repository (`origin`, branch `master`):
 
 Public repository (`public`, branch `master`):
 
-- Maintainers-only push.
+- Restrict force-push/deletions and keep release-gated process.
 - Release script is the normal write path.
+
+GitHub limitation:
+
+- User/team push restrictions for protected branches are only available for
+  organization repositories, not personal repositories.

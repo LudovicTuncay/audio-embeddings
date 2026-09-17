@@ -1,0 +1,21 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/audioset/best/combined/architecture/vit_l_encoder
+  - _self_
+
+tags:
+  [
+    "audioset",
+    "best-rq-2",
+    "best",
+    "all-transformer-ablations",
+    "vit-l-encoder",
+    "fitted-kmeans",
+    "cluster GPU",
+  ]
+
+model:
+  quantizer:
+    type: fitted
+    artifact_path: ${oc.env:BEST_RQ2_KMEANS_ARTIFACT,${paths.root_dir}/artifacts/codebooks/audioset_best_128x512_128x4_kmeans_2m.pt}

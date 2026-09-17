@@ -58,6 +58,7 @@ class MockAudioSetDataModule(L.LightningDataModule):
         max_audio_length_sec: float = 10.0,
         target_sample_rate: int = 16000,
         collate_mode: str = "pad",
+        persistent_workers: bool = False,
     ):
         super().__init__()
         self.save_hyperparameters()
@@ -66,6 +67,7 @@ class MockAudioSetDataModule(L.LightningDataModule):
         self.num_workers = num_workers
         self.pin_memory = pin_memory
         self.collate_mode = collate_mode
+        self.persistent_workers = persistent_workers
 
         self.max_audio_length = int(max_audio_length_sec * target_sample_rate)
 
@@ -100,7 +102,7 @@ class MockAudioSetDataModule(L.LightningDataModule):
             shuffle=True,
             num_workers=self.num_workers,
             pin_memory=self.pin_memory,
-            persistent_workers=self.num_workers > 0,
+            persistent_workers=self.num_workers > 0 and self.persistent_workers,
             collate_fn=partial(self.collate_fn, mode=self.collate_mode),
         )
 
@@ -111,7 +113,7 @@ class MockAudioSetDataModule(L.LightningDataModule):
             shuffle=False,
             num_workers=self.num_workers,
             pin_memory=self.pin_memory,
-            persistent_workers=self.num_workers > 0,
+            persistent_workers=self.num_workers > 0 and self.persistent_workers,
             collate_fn=partial(self.collate_fn, mode=self.collate_mode),
         )
 
@@ -122,6 +124,7 @@ class MockAudioSetDataModule(L.LightningDataModule):
             shuffle=False,
             num_workers=self.num_workers,
             pin_memory=self.pin_memory,
+            persistent_workers=self.num_workers > 0 and self.persistent_workers,
             collate_fn=partial(self.collate_fn, mode=self.collate_mode),
         )
 

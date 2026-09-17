@@ -1,0 +1,24 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_3/audioset/default
+  - _self_
+
+tags: ["audioset", "best-rq-3", "2s", "random-crop", "cluster GPU"]
+
+data:
+  batch_size: 256
+  max_audio_length_sec: 2.0
+  crop_mode: "random" # choices: "random", "max energy", "min energy"
+
+model:
+  net:
+    sampling:
+      num_sections: 1
+      section_seconds: 2.0
+    encoder:
+      num_patches: 199
+      img_size: [1, 199]
+    predictor:
+      num_patches: 199
+      img_size: [1, 199]

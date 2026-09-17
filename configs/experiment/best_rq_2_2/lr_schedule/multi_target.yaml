@@ -1,0 +1,38 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_2/lr_schedule/warmup_stable_decay
+  - _self_
+
+tags:
+  [
+    "audioset",
+    "best-rq-2.2",
+    "hmlp",
+    "mask-0.8",
+    "bf16",
+    "warmup-stable-decay",
+    "multi-target",
+    "cluster GPU",
+  ]
+
+run_name_prefix: best-rq-2-2-hmlp-wsd-multitarget
+
+# This is the largest finished branch, not the length of the shared stable
+# trajectory. The runner replaces it with the latest required fork step.
+trainer:
+  max_steps: 500000
+
+model:
+  lr_scheduler:
+    type: warmup_stable_decay
+    warmup_steps: 10000
+    target_steps: [100000, 200000, 300000, 500000]
+    # An integer means fixed optimizer steps. A float in (0, 1) means a
+    # per-target fraction. A list may mix the two forms, one per target.
+    cooldown_steps: 0.1
+    stable_checkpoint_top_k: 1
+    # null gives the requested "keep the latest k fork points" behavior.
+    # Set a logged metric such as val/loss to rank fork points by quality instead.
+    stable_checkpoint_monitor: null
+    stable_checkpoint_mode: min

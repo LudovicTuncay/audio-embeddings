@@ -1,8 +1,5 @@
 # @package _global_
 
-# to execute this experiment run:
-# python train.py experiment=local/best_rq2
-
 defaults:
   - override /data: audioset
   - override /model: best_rq2
@@ -32,7 +29,8 @@ callbacks:
   # model_checkpoint:
   #   save_weights_only: True
 
-  rich_progress_bar: null
+  rich_progress_bar:
+    _target_: src.callbacks.rich_progress_bar.TargetStepsTQDMProgressBar
 
   wandb_offline_checkpoint:
     _target_: src.callbacks.wandb_callbacks.WandbOfflineCheckpointCallback

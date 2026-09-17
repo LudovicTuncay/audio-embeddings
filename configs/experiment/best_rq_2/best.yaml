@@ -1,0 +1,5 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/audioset/patch_size/128x4_time_res2x
+  - _self_

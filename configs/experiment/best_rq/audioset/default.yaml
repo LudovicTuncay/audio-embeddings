@@ -1,0 +1,7 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq/default
+  - override /data: audioset
+
+tags: ["audioset", "best-rq", "baseline", "cluster GPU"]

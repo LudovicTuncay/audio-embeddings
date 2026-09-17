@@ -1,4 +1,5 @@
 # https://lightning.ai/docs/pytorch/latest/api/lightning.pytorch.callbacks.RichProgressBar.html
 
 rich_progress_bar:
-  _target_: lightning.pytorch.callbacks.RichProgressBar
+  _target_: src.callbacks.rich_progress_bar.TargetStepsRichProgressBar
+  refresh_rate: ${trainer.log_every_n_steps}

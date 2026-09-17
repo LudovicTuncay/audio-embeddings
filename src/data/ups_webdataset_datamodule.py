@@ -150,7 +150,7 @@ class UPSWebDatasetDataModule(L.LightningDataModule):
         train_shardshuffle: int = 200,
         train_sampleshuffle: int = 1000,
         eval_sampleshuffle: int = 0,
-        persistent_workers: bool = True,
+        persistent_workers: bool = False,
         drop_last: bool = True,
     ):
         super().__init__()

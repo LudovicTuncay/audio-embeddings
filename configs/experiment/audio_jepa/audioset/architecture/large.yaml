@@ -1,0 +1,16 @@
+# @package _global_
+
+defaults:
+  - /experiment/audio_jepa/audioset/default
+  - _self_
+
+tags: ["audioset", "jepa", "large", "cluster", "1GPU"]
+
+model:
+  net:
+    patch_embed:
+      embed_dim: 1024
+    encoder:
+      embed_dim: 1024
+      depth: 24
+      num_heads: 16

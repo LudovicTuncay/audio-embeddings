@@ -1,0 +1,14 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2/audioset/default
+  - _self_
+
+tags: ["audioset", "best-rq-2", "rope", "cluster GPU"]
+
+model:
+  net:
+    encoder:
+      pos_embed_type: rope # choices: "rope", "sincos", "learnable"
+    predictor:
+      pos_embed_type: rope # choices: "rope", "sincos", "learnable"

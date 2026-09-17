@@ -1,0 +1,24 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_2/masking/80
+  - _self_
+
+tags:
+  [
+    "audioset",
+    "best-rq-2.2",
+    "hmlp",
+    "mask-0.8",
+    "vit-b",
+    "500k",
+    "bf16",
+    "cluster GPU",
+  ]
+
+experiment_batch_size: 256
+
+trainer:
+  max_steps: 500000
+  log_every_n_steps: 50
+  precision: bf16-mixed

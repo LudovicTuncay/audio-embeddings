@@ -180,7 +180,7 @@ class PeoplesSpeechDataModule(L.LightningDataModule):
         batch_size: int = 64,
         num_workers: int = 4,
         pin_memory: bool = True,
-        persistent_workers: bool = True,
+        persistent_workers: bool = False,
         prefetch_factor: int = 2,
         collate_mode: str = "pad",
     ):

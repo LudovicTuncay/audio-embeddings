@@ -1,0 +1,15 @@
+# @package _global_
+
+defaults:
+  - /experiment/audio_jepa/ICME/default
+  - _self_
+
+tags: ["audioset", "audio-jepa", "icme", "patch-mel2-time128", "cluster"]
+run_name_prefix: audio-jepa-icme-patch-2-by-128
+
+model:
+  net:
+    patch_embed:
+      patch_size: [2, 128]
+    masking:
+      patch_size: [2, 128]

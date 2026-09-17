@@ -1,0 +1,40 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_2/lr_schedule/multi_target
+  - _self_
+
+tags:
+  [
+    "audioset",
+    "best-rq-2.2",
+    "hmlp",
+    "mask-0.8",
+    "bf16",
+    "warmup-stable-decay",
+    "multi-target",
+    "1m",
+    "cluster GPU",
+  ]
+
+run_name_prefix: best-rq-2-2-hmlp-wsd-multitarget
+
+# Match the 24 CPUs assigned to each DDP rank by the Jean Zay submit script.
+experiment_num_workers: ${oc.decode:${oc.env:SLURM_CPUS_PER_TASK,24}}
+
+data:
+  pin_memory: true
+  prefetch_factor: 2
+
+trainer:
+  max_steps: 1000000
+
+callbacks:
+  model_checkpoint:
+    # A rolling recovery checkpoint for long allocations; save_top_k is replaced
+    # with 0 by the multi-target runner, so old periodic checkpoints are removed.
+    every_n_train_steps: 10000
+
+model:
+  lr_scheduler:
+    target_steps: [100000, 200000, 300000, 500000, 1000000]

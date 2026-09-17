@@ -6,9 +6,12 @@ import lightning as L
 from typing import Any, Dict, Tuple, Optional
 
 from src.models.components.spectrogram import Spectrogram
+from src.models.components.anisotropy import log_validation_sigreg
 from src.models.components.masking import MaskingGenerator
 from src.models.components.patch_embed import PatchEmbed
 from src.models.components.vit import ViT
+from src.models.components.vit import vit_config_with_patch_geometry
+from src.models.compile_utils import compile_named_modules_for_fit
 from src.utils.lr_schedulers import LinearWarmupCosineDecay
 
 
@@ -39,6 +42,7 @@ class AudioJEPAModule(L.LightningModule):
         ema_anneal_end_step: Optional[int] = None,
         spectrogram_adjustment_mode: str = "pad",
         criterion: Optional[torch.nn.Module] = None,
+        compile: bool = False,
     ):
         super().__init__()
         self.save_hyperparameters(
@@ -69,11 +73,17 @@ class AudioJEPAModule(L.LightningModule):
         self.patch_embed = PatchEmbed(**net.get("patch_embed", {}))
         self.mask_generator = MaskingGenerator(**net.get("masking", {}))
 
+        encoder_config = vit_config_with_patch_geometry(
+            net.get("encoder", {}),
+            img_size=self.patch_embed.img_size,
+            patch_size=self.patch_embed.patch_size,
+        )
+
         # Student (Encoder)
-        self.student = ViT(**net.get("encoder", {}))
+        self.student = ViT(**encoder_config)
 
         # Teacher (Encoder) - same arch as student
-        self.teacher = ViT(**net.get("encoder", {}))
+        self.teacher = ViT(**encoder_config)
         # Initialize teacher with student weights
         self.teacher.load_state_dict(self.student.state_dict())
         # stop gradient (teacher will be updated by EMA)
@@ -81,7 +91,11 @@ class AudioJEPAModule(L.LightningModule):
             p.requires_grad = False
 
         # Predictor
-        predictor_config = net.get("predictor", {})
+        predictor_config = vit_config_with_patch_geometry(
+            net.get("predictor", {}),
+            img_size=self.patch_embed.img_size,
+            patch_size=self.patch_embed.patch_size,
+        )
         self.predictor = ViT(**predictor_config)
 
         # Projections for Predictor
@@ -100,8 +114,23 @@ class AudioJEPAModule(L.LightningModule):
         self.ema_end_decay = ema_end_decay
         self.ema_anneal_end_step = ema_anneal_end_step
         self.current_ema_decay = ema_decay
+        self._compiled_for_fit = False
 
     def setup(self, stage: Optional[str] = None) -> None:
+        compile_named_modules_for_fit(
+            self,
+            stage=stage,
+            module_names=(
+                "spectrogram",
+                "patch_embed",
+                "student",
+                "teacher",
+                "predictor",
+                "predictor_input_proj",
+                "predictor_output_proj",
+            ),
+        )
+
         # Calculate ema_anneal_end_step if not provided
         if self.ema_anneal_end_step is None:
             self.ema_anneal_end_step = getattr(self.trainer, "max_steps", 0)
@@ -283,42 +312,66 @@ class AudioJEPAModule(L.LightningModule):
         """
         Forward pass for inference/eval. Returns student representation.
         """
-        patches, grid_size = self._process_audio(x)
-        x = self.student(patches, grid_size=grid_size)
-        return x
+        return self.profile_encoder_only(x)
+
+    def profile_encoder_only(self, waveform: torch.Tensor) -> torch.Tensor:
+        patches, grid_size = self._process_audio(waveform)
+        return self.student(patches, grid_size=grid_size)
+
+    def profile_train_forward_no_mask(self, waveform: torch.Tensor) -> torch.Tensor:
+        patches, grid_size = self._process_audio(waveform)
+        student_out = self.student(patches, grid_size=grid_size)
+        predictor_input = self.predictor_input_proj(student_out)
+
+        if self.predictor.pos_embed_type == "rope":
+            pred_out = self.predictor(
+                predictor_input, pos_ids=None, grid_size=grid_size
+            )
+        else:
+            pred_out = self.predictor(predictor_input, add_pos_embed=False)
+
+        with torch.no_grad():
+            teacher_out = self.teacher(patches, grid_size=grid_size)
+
+        return pred_out.sum() + teacher_out.sum()
+
+    def profile_train_loss(self, waveform: torch.Tensor) -> torch.Tensor:
+        patches, current_grid_size = self._process_audio(waveform)
+        bsz = patches.shape[0]
+
+        mask = self.mask_generator(1, device=self.device, grid_size=current_grid_size)
+        mask = mask.expand(bsz, -1)
+
+        student_out = self.compute_student(patches, mask, current_grid_size)
+        predictions_raw = self.compute_predictor(student_out, mask, current_grid_size)
+
+        with torch.no_grad():
+            teacher_full = self.teacher(patches, grid_size=current_grid_size)
+
+        return self._calculate_jepa_loss(
+            student_out,
+            predictions_raw,
+            teacher_full,
+            mask,
+            current_grid_size,
+        )
 
     def training_step(self, batch: Dict[str, Any], batch_idx: int) -> torch.Tensor:
         waveform = batch["waveform"]  # [B, 1, T]
 
-        patches, current_grid_size = self._process_audio(waveform)
-        B, N, D = patches.shape
-
-        # Generate shared mask for the batch: [1, N] -> [B, N]
-        mask = self.mask_generator(1, device=self.device, grid_size=current_grid_size)
-        mask = mask.expand(B, -1)
-
         # Update teacher EMA
         self._update_teacher()
-
-        # Compute Student
-        student_out = self.compute_student(patches, mask, current_grid_size)
-
-        # Compute Predictor
-        predictions_raw = self.compute_predictor(student_out, mask, current_grid_size)
-
-        # Teacher forward (full)
-        with torch.no_grad():
-            teacher_full = self.teacher(
-                patches, grid_size=current_grid_size
-            )  # [B, N, D]
-
-        # Calculate Loss
-        loss = self._calculate_jepa_loss(
-            student_out, predictions_raw, teacher_full, mask, current_grid_size
-        )
+        loss = self.profile_train_loss(waveform)
+        bsz = waveform.shape[0]
 
         self.log(
-            "train/loss", loss, on_step=True, on_epoch=True, prog_bar=True, batch_size=B
+            "train/loss",
+            loss,
+            on_step=True,
+            on_epoch=True,
+            prog_bar=True,
+            batch_size=bsz,
+            sync_dist=True,
         )
         return loss
 
@@ -348,8 +401,15 @@ class AudioJEPAModule(L.LightningModule):
             )
 
         self.log(
-            "val/loss", loss, on_step=False, on_epoch=True, prog_bar=True, batch_size=B
+            "val/loss",
+            loss,
+            on_step=False,
+            on_epoch=True,
+            prog_bar=True,
+            batch_size=B,
+            sync_dist=True,
         )
+        log_validation_sigreg(self, student_out, batch_size=B)
         return loss
 
     def test_step(self, batch: Dict[str, Any], batch_idx: int) -> torch.Tensor:

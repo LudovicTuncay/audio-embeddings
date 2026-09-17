@@ -1,0 +1,39 @@
+defaults:
+  - _self_
+  - hydra: default
+
+task_name: hear
+
+paths:
+  log_dir: ${hydra:runtime.cwd}/logs
+
+artifact: ???
+tasks: []
+
+data:
+  root: ${hydra:runtime.cwd}/data/HEAR/2021.3
+  confirm_full_download: false
+
+results_root: ${hydra:runtime.cwd}/logs
+device: ${oc.env:HEAR_DEVICE,auto}
+
+extraction:
+  preset: overlap50_two_phase
+  # 0 selects up to eight CPUs from the current process affinity.
+  workers: ${oc.env:HEAR_EXTRACTION_WORKERS,0}
+  prefetch_factor: 2
+
+probe:
+  grid_points: 8
+  # 0 uses as many concurrent CUDA streams as the free-memory budget permits.
+  max_parallel: ${oc.env:HEAR_PROBE_MAX_PARALLEL,0}
+  gpu_memory_reserve_mb: 1024
+  min_gpu_memory_per_worker_mb: 512
+  load_data_in_memory: true
+  # 0 uses half of currently available RAM as the safety limit.
+  max_ram_cache_gb: 0
+  pin_memory: true
+
+wandb:
+  project: HEAR
+  mode: offline

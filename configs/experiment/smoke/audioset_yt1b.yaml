@@ -1,0 +1,12 @@
+# @package _global_
+
+defaults:
+  - /experiment/smoke/yt1b_webdataset
+  - override /data: audioset_yt1b
+
+tags: ["smoke", "audioset", "yt1b", "mixture", "best-rq-2.2", "hmlp", "bf16"]
+
+data:
+  weights: [0.5, 0.5]
+  validation_source: audioset
+  test_source: audioset

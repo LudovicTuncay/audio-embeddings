@@ -8,7 +8,8 @@ optimizer:
 
 warmup_pct: 0.05
 
-spectrogram_adjustment_mode: truncate
+spectrogram_adjustment_mode: truncate # choices: "pad", "truncate"
+compile: false
 
 codebook_dim: 16
 vocab_size: 8192
@@ -34,6 +35,7 @@ net:
     input_size: [128, 256]
     patch_size: [16, 16]
     mask_ratio: [0.4, 0.6]
+    noise_type: white # choices: "white", "blue", "red", "perlin", "clustered"
 
   encoder:
     embed_dim: 768
@@ -45,4 +47,5 @@ net:
     attn_drop_rate: 0.0
     drop_path_rate: 0.1
     num_patches: 128
-    pos_embed_type: "sincos"
+    pos_embed_type: "sincos" # choices: "rope", "sincos", "learnable"
+    rope_mode: "auto" # choices: "auto", "1d", "2d"; used when pos_embed_type is "rope"

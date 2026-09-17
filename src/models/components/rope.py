@@ -1,7 +1,21 @@
+from typing import Optional, Tuple
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from typing import Optional, Tuple
+
+from src.models.components.normalization import MixedPrecisionRMSNorm
+
+
+def _build_qk_norm(norm_type: str, head_dim: int) -> nn.Module:
+    normalized = norm_type.strip().lower().replace("_", "")
+    if normalized == "layernorm":
+        return nn.LayerNorm(head_dim)
+    if normalized == "rmsnorm":
+        return MixedPrecisionRMSNorm(head_dim)
+    raise ValueError(
+        f"Unknown qk_norm_type={norm_type!r}; expected 'layernorm' or 'rmsnorm'"
+    )
 
 
 class RotaryEmbedding2D(nn.Module):
@@ -145,25 +159,96 @@ class RotaryEmbedding2D(nn.Module):
         return torch.cat((-x2, x1), dim=-1)
 
 
+class RotaryEmbedding1D(nn.Module):
+    """Apply RoPE over the temporal axis using the full attention head."""
+
+    def __init__(
+        self,
+        dim: int,
+        max_seq_len: int = 256,
+        temperature: float = 10000.0,
+    ) -> None:
+        super().__init__()
+        assert dim % 2 == 0, "Embedding dimension must be divisible by 2 for 1D RoPE"
+
+        self.dim = dim
+        self.max_seq_len = max_seq_len
+        self.temperature = temperature
+        inv_freq = 1.0 / (temperature ** (torch.arange(0, dim, 2).float() / dim))
+        self.register_buffer("inv_freq", inv_freq)
+        self.cached_cos_sin: tuple[torch.Tensor, torch.Tensor] | None = None
+
+    def _update_cache(
+        self,
+        seq_len: int,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> None:
+        if self.cached_cos_sin is None or self.cached_cos_sin[0].shape[0] < seq_len:
+            positions = torch.arange(seq_len, device=device, dtype=dtype)
+            freqs = torch.einsum("i,j->ij", positions, self.inv_freq)
+            embedding = torch.cat((freqs, freqs), dim=-1)
+            self.cached_cos_sin = (embedding.cos(), embedding.sin())
+
+    def forward(
+        self,
+        q: torch.Tensor,
+        k: torch.Tensor,
+        pos_ids: torch.Tensor,
+        grid_size: Tuple[int, int],
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Rotate using each patch's time coordinate from the flattened grid."""
+        batch_size = q.shape[0]
+        _, width = grid_size
+        time_indices = pos_ids % width
+
+        if time_indices.ndim == 1:
+            time_indices = time_indices.unsqueeze(0).expand(batch_size, -1)
+
+        self._update_cache(width, q.device, q.dtype)
+        cos = F.embedding(time_indices, self.cached_cos_sin[0]).unsqueeze(1)
+        sin = F.embedding(time_indices, self.cached_cos_sin[1]).unsqueeze(1)
+
+        return self._apply_rotary(q, cos, sin), self._apply_rotary(k, cos, sin)
+
+    def _apply_rotary(
+        self,
+        x: torch.Tensor,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
+    ) -> torch.Tensor:
+        return (x * cos) + (self._rotate_half(x) * sin)
+
+    def _rotate_half(self, x: torch.Tensor) -> torch.Tensor:
+        x1, x2 = x.chunk(2, dim=-1)
+        return torch.cat((-x2, x1), dim=-1)
+
+
 class RoPEAttention(nn.Module):
     def __init__(
         self,
         dim: int,
         num_heads: int = 8,
         qkv_bias: bool = False,
+        proj_bias: bool = True,
         attn_drop: float = 0.0,
         proj_drop: float = 0.0,
-        rope: Optional[RotaryEmbedding2D] = None,
+        rope: Optional[RotaryEmbedding1D | RotaryEmbedding2D] = None,
+        qk_norm: bool = False,
+        qk_norm_type: str = "layernorm",
     ):
         super().__init__()
         self.num_heads = num_heads
         head_dim = dim // num_heads
         self.scale = head_dim**-0.5
         self.rope = rope
+        self.qk_norm = qk_norm
 
         self.qkv = nn.Linear(dim, dim * 3, bias=qkv_bias)
+        self.q_norm = _build_qk_norm(qk_norm_type, head_dim) if qk_norm else None
+        self.k_norm = _build_qk_norm(qk_norm_type, head_dim) if qk_norm else None
         self.attn_drop = nn.Dropout(attn_drop)
-        self.proj = nn.Linear(dim, dim)
+        self.proj = nn.Linear(dim, dim, bias=proj_bias)
         self.proj_drop = nn.Dropout(proj_drop)
 
     def forward(
@@ -183,11 +268,18 @@ class RoPEAttention(nn.Module):
         if self.rope is not None and pos_ids is not None and grid_size is not None:
             q, k = self.rope(q, k, pos_ids, grid_size)
 
-        attn = (q @ k.transpose(-2, -1)) * self.scale
-        attn = attn.softmax(dim=-1)
-        attn = self.attn_drop(attn)
+        if self.q_norm is not None and self.k_norm is not None:
+            q = self.q_norm(q)
+            k = self.k_norm(k)
 
-        x = (attn @ v).transpose(1, 2).reshape(B, N, C)
+        x = F.scaled_dot_product_attention(
+            q,
+            k,
+            v,
+            dropout_p=self.attn_drop.p if self.training else 0.0,
+            scale=self.scale,
+        )
+        x = x.transpose(1, 2).reshape(B, N, C)
         x = self.proj(x)
         x = self.proj_drop(x)
         return x
