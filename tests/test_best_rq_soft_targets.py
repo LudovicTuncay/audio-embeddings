@@ -310,11 +310,6 @@ def test_new_experiments_fast_dev_run(tmp_path: Path, version: str, mode: str) -
             "trainer.precision=32-true",
             "data.num_workers=0",
             "data.persistent_workers=false",
-            "~data.data_dir",
-            "~data.train_h5",
-            "~data.train_csv",
-            "~data.val_h5",
-            "~data.val_csv",
             "~data.return_keys",
         ],
     )

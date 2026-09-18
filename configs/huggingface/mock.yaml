@@ -1,0 +1,112 @@
+# Real architectures at tiny dimensions, with random weights. Never publish as trained models.
+base:
+  data:
+    target_sample_rate: 16000
+  model:
+    _target_: src.models.best_rq2_module.BestRQ2Module
+    optimizer:
+      _target_: torch.optim.AdamW
+      _partial_: true
+      lr: 0.001
+    spectrogram_adjustment_mode: truncate
+    net:
+      spectrogram:
+        sample_rate: 16000
+        n_fft: 256
+        win_length: 256
+        hop_length: 32
+        n_mels: 32
+        f_max: 8000
+      patch_embed:
+        img_size: [32, 32]
+        patch_size: [8, 4]
+        in_chans: 1
+        embed_dim: 32
+      masking:
+        input_size: [32, 32]
+        patch_size: [8, 4]
+        mask_ratio: [0.5, 0.5]
+      encoder:
+        embed_dim: 32
+        depth: 1
+        num_heads: 4
+        mlp_ratio: 2.0
+        num_patches: 32
+        pos_embed_type: sincos
+      predictor:
+        embed_dim: 32
+        depth: 1
+        num_heads: 4
+        mlp_ratio: 2.0
+        num_patches: 32
+        pos_embed_type: sincos
+
+modern:
+  model:
+    net:
+      patch_embed:
+        patch_size: [32, 4]
+        bias: false
+      masking:
+        patch_size: [32, 4]
+      encoder:
+        num_patches: 8
+        pos_embed_type: rope
+        rope_mode: 1d
+        norm_type: rmsnorm
+        mlp_type: swiglu
+        qkv_bias: false
+        proj_bias: false
+        mlp_bias: false
+        qk_norm: true
+      predictor:
+        num_patches: 8
+        pos_embed_type: rope
+        rope_mode: 1d
+
+variants:
+  best-rq-2: {}
+  best-rq-2.1: {}
+  best-rq-2.2:
+    model:
+      _target_: src.models.best_rq22_module.BestRQ22Module
+      net:
+        patch_embed:
+          stem_type: hmlp
+  best-rq-2.3:
+    model:
+      _target_: src.models.best_rq23_module.BestRQ23Module
+      net:
+        patch_embed:
+          stem_type: hmlp
+  best-rq:
+    model:
+      _target_: src.models.best_rq_module.BestRQModule
+  audio-jepa:
+    model:
+      _target_: src.models.audio_jepa_module.AudioJEPAModule
+  rqa-jepa:
+    model:
+      _target_: src.models.rqa_jepa_module.RQAJEPAModule
+  best-rq-3:
+    model:
+      _target_: src.models.best_rq3_module.BestRQ3Module
+      net:
+        feature_encoder:
+          conv_layers_spec: [[16, 8, 4], [32, 4, 2]]
+          in_channels: 1
+        sampling:
+          sample_rate: 16000
+          enabled: false
+        encoder:
+          num_patches: 16
+          img_size: [1, 16]
+          patch_size: [1, 1]
+          pos_embed_type: rope
+          rope_mode: 1d
+        predictor:
+          num_patches: 16
+          img_size: [1, 16]
+          patch_size: [1, 1]
+          pos_embed_type: rope
+          rope_mode: 1d

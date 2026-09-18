@@ -1,0 +1,15 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_2/yt1b/default
+  - override /data: audioset_yt1b
+  - _self_
+
+tags: ["yt1b", "audioset", "mixture", "best-rq-2.2", "hmlp", "fitted-kmeans", "200k"]
+run_name_prefix: best-rq-2-2-hmlp-yt1b-50pct-audioset-50pct
+
+data:
+  # Per-sample probabilities, ordered [AudioSet, YT1B].
+  weights: [0.5, 0.5]
+  validation_source: audioset
+  test_source: audioset

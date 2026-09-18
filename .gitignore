@@ -17,6 +17,8 @@ logs/
 
 # Generated evaluation artifacts
 /artifacts/hear/
+/artifacts/huggingface/
+/output/
 
 # Data
 /data/

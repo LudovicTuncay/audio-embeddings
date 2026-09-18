@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from types import TracebackType
+from typing import TYPE_CHECKING
 
 from rich.console import Console
 from rich.progress import BarColumn
@@ -14,9 +15,10 @@ from rich.progress import TimeElapsedColumn
 from rich.progress import TimeRemainingColumn
 from rich.progress import TransferSpeedColumn
 
-from src.hear.task_embeddings import EmbeddingProgress
-from src.hear.probe import ProbeProgress
-from src.hear.wandb_run import WandbDownloadProgress
+if TYPE_CHECKING:
+    from src.hear.task_embeddings import EmbeddingProgress
+    from src.hear.probe import ProbeProgress
+    from src.hear.wandb_run import WandbDownloadProgress
 
 
 class WandbDownloadProgressRenderer:

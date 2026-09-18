@@ -1,0 +1,28 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_2/base
+  - override /data: yt1b
+  - _self_
+
+tags: ["yt1b", "best-rq-2.2", "hmlp", "fitted-kmeans", "200k"]
+run_name_prefix: best-rq-2-2-hmlp-yt1b-100pct-audioset-0pct
+
+# Use the allocated CPUs on Slurm and a runnable default on other GPU machines.
+experiment_num_workers: ${oc.decode:${oc.env:SLURM_CPUS_PER_TASK,8}}
+
+trainer:
+  max_steps: 200000
+  # Streaming mixtures have no epoch boundary. Validate by training batches.
+  val_check_interval: 5000
+  check_val_every_n_epoch: null
+
+logger:
+  wandb:
+    name: ${run_name_prefix}_${trainer.max_steps}steps
+
+callbacks:
+  model_checkpoint:
+    every_n_train_steps: 5000
+    every_n_epochs: 0
+    save_on_train_epoch_end: false

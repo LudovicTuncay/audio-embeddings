@@ -35,6 +35,8 @@ def sha256_file(path: Path, chunk_size: int = 8 * 1024 * 1024) -> str:
 
 def _checkpoint_state(
     checkpoint_path: Path,
+    *,
+    infer_step_from_filename: bool = True,
 ) -> tuple[dict[str, torch.Tensor], int | None, dict[str, str]]:
     suffix = checkpoint_path.suffix.lower()
     metadata: dict[str, str] = {}
@@ -69,7 +71,7 @@ def _checkpoint_state(
             "expected .ckpt or .safetensors"
         )
 
-    if step is None:
+    if step is None and infer_step_from_filename:
         match = re.search(r"step[=-]([0-9]+)", checkpoint_path.stem)
         if match:
             step = int(match.group(1))

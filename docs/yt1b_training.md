@@ -70,6 +70,52 @@ intended to expose the approximate ceiling of the input pipeline.
 
 ## Weighted AudioSet and YT1B training
 
+### BEST-RQ-2.2 production suite: 200,000 steps
+
+These four independent recipes use the full BEST-RQ-2.2 hMLP model, fixed 80%
+masking, and a batch size of 256 per GPU. AudioSet percentages are per-sample
+training probabilities, with the remaining samples drawn from YT1B.
+
+| Recipe under `best_rq_2_2/yt1b/` | YT1B | AudioSet | Validation/test |
+| --- | --- | --- | --- |
+| `default` | 100% | 0% | YT1B |
+| `audioset_25` | 75% | 25% | AudioSet |
+| `audioset_50` | 50% | 50% | AudioSet |
+| `audioset_75` | 25% | 75% | AudioSet |
+
+Run from the repository root on a GPU machine:
+
+```bash
+uv run src/train.py experiment=best_rq_2_2/yt1b/default
+uv run src/train.py experiment=best_rq_2_2/yt1b/audioset_25
+uv run src/train.py experiment=best_rq_2_2/yt1b/audioset_50
+uv run src/train.py experiment=best_rq_2_2/yt1b/audioset_75
+```
+
+Matching one-GPU Slurm submissions:
+
+```bash
+uv run slurm_scripts/submit.py best_rq_2_2/yt1b/default --gpus 1 --time 20:00:00
+uv run slurm_scripts/submit.py best_rq_2_2/yt1b/audioset_25 --gpus 1 --time 20:00:00
+uv run slurm_scripts/submit.py best_rq_2_2/yt1b/audioset_50 --gpus 1 --time 20:00:00
+uv run slurm_scripts/submit.py best_rq_2_2/yt1b/audioset_75 --gpus 1 --time 20:00:00
+```
+
+Append `--dry-run` to preview a submission. Both direct W&B names and generated
+Slurm names include the model, both source percentages, and the training step
+budget. Workers default to eight outside Slurm and use `SLURM_CPUS_PER_TASK`
+inside an allocation.
+
+Validation runs every 5,000 training batches. The resumable `last.ckpt` is
+updated every 5,000 optimizer steps, without waiting for an epoch boundary.
+The standard Slurm launcher stops training before the allocation expires, so
+200,000 steps may require a longer allocation or resuming with `ckpt_path=...`.
+
+All four recipes retain the standard AudioSet-fitted k-means codebook. Thus,
+the 100% YT1B recipe uses only YT1B training audio but is not an AudioSet-free
+codebook ablation. Link the finalized YT1B dataset as described above, and
+provide the usual `data/AudioSet` files for the three mixed runs.
+
 `data=audioset_yt1b` mixes sources per training sample. The ordered
 `source_names` and `weights` lists must have the same length; weights must be
 non-negative and sum to one:

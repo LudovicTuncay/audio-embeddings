@@ -1,0 +1,10 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_2/yt1b/audioset_50
+  - _self_
+
+run_name_prefix: best-rq-2-2-hmlp-yt1b-25pct-audioset-75pct
+
+data:
+  weights: [0.75, 0.25]

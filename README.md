@@ -4,10 +4,59 @@ Self-supervised audio representation learning with PyTorch Lightning and Hydra.
 This repository contains Audio-JEPA, BEST-RQ, and the BEST-RQ-2 model family,
 with training recipes in [`configs/experiment/`](configs/experiment/).
 
+## Hugging Face loading and fine-tuning
+
+Download the trained [BEST-RQ-2.2-base](https://huggingface.co/ltuncay/BEST-RQ-2.2-base),
+[BEST-RQ-2.1-base](https://huggingface.co/ltuncay/BEST-RQ-2.1-base),
+[BEST-RQ-2](https://huggingface.co/ltuncay/BEST-RQ-2),
+[BEST-RQ-ViT](https://huggingface.co/ltuncay/BEST-RQ-ViT), or
+[Audio-JEPA-base](https://huggingface.co/ltuncay/Audio-JEPA-base) encoders (AudioSet, MIT), or browse the
+[BEST-RQ-2 family collection](https://huggingface.co/collections/ltuncay/best-rq-2-family-6aad761396dfe31da48ff91a).
+
+Load a pretrained encoder directly with Transformers, without cloning or
+installing this repository. Install the runtime dependencies first:
+
+```bash
+pip install "torch>=2.9.1" "torchaudio>=2.9.1" "timm>=0.9" "einops>=0.7" "transformers>=4.57,<6"
+```
+
+Use matching PyTorch and torchaudio versions. Start with BEST-RQ-2.2-base,
+the strongest model in the X-ARES comparison below:
+
+```python
+import torch
+from transformers import AutoFeatureExtractor, AutoModel
+
+model_name = "ltuncay/BEST-RQ-2.2-base"
+processor = AutoFeatureExtractor.from_pretrained(model_name, trust_remote_code=True)
+model = AutoModel.from_pretrained(model_name, trust_remote_code=True).eval()
+output_dim = model.config.encoder_kwargs["embed_dim"]  # 768
+
+# Replace with your mono waveform, resampled to 16 kHz.
+audio = torch.zeros(16000)
+inputs = processor(audio, sampling_rate=16000, return_tensors="pt")
+with torch.inference_mode():
+    outputs = model(**inputs)
+
+clip_embeddings = outputs.pooler_output        # [batch, 768]
+frame_embeddings = outputs.last_hidden_state  # [batch, frames, 768]
+```
+
+Change `model_name` to any of the five repositories linked above. They share this
+API and expect mono 16 kHz audio. The feature extractor pads inputs but does not
+resample them. Custom model code requires `trust_remote_code=True`; `revision` is
+optional, and a full commit hash can be supplied to both loaders for reproducibility.
+
+The encoders support downstream fine-tuning with `model.train()` and a task head.
+See the [Hugging Face guide](docs/huggingface.md) for fine-tuning, variable-length
+batches, mock exports, and exporting existing `.safetensors`/`.ckpt` checkpoints
+or W&B runs using `--wandb-run "entity/project/run_id"`. Self-supervised pretraining
+and Lightning checkpoint recovery retain their existing Hydra/Lightning workflow.
+
 ## X-ARES results
 
 Scores on [X-ARES](https://arxiv.org/abs/2505.16369) (0–100, higher is better).
-BEST-RQ (Conformer), BEST-RQ (ViT),
+Audio-JEPA, BEST-RQ (Conformer), BEST-RQ (ViT),
 and all BEST-RQ-2 variants reported below are trained on the **same AudioSet
 split for 200,000 steps**. The pretrained baselines are shown for comparison.
 
@@ -16,6 +65,7 @@ split for 200,000 steps**. The pretrained baselines are shown for comparison.
 | data2vec | 50.62 | 23.24 | 15.41 | 37.83 | 29.76 | Pretrained baseline |
 | wav2vec 2.0 | 41.79 | 34.94 | 29.52 | 37.84 | 35.42 | Pretrained baseline |
 | Whisper | 49.19 | 38.67 | 28.61 | 42.75 | 38.82 | Pretrained baseline |
+| Audio-JEPA | 29.64 | 44.27 | 25.61 | 31.18 | 33.17 | [audio_jepa/audioset/default.yaml](configs/experiment/audio_jepa/audioset/default.yaml) |
 | BEST-RQ (Conformer) | 40.43 | 35.58 | 30.81 | 37.43 | 35.60 | Separate codebase (recipe unavailable) |
 | BEST-RQ (ViT) | 32.87 | 41.62 | 34.50 | 34.88 | 36.33 | [best_rq/audioset/default.yaml](configs/experiment/best_rq/audioset/default.yaml) |
 | BEST-RQ-2 (Interspeech 2026) | 38.49 | 54.40 | 46.39 | 43.21 | 46.43 | [best_rq_2/default.yaml](configs/experiment/best_rq_2/default.yaml) |
@@ -24,6 +74,17 @@ split for 200,000 steps**. The pretrained baselines are shown for comparison.
 
 Global Mean averages all benchmark task scores. Mean of Means gives equal
 weight to the Speech, Music, and Environment category means.
+
+Audio-JEPA scores were supplied by the author for W&B run
+[`jp6l70l6`](https://wandb.ai/tuncay-ludovic/audio%20embeddings/runs/jp6l70l6).
+Its saved `audio_jepa/baseline` configuration matches the current
+[`audio_jepa/audioset/default.yaml`](configs/experiment/audio_jepa/audioset/default.yaml)
+recipe. This is the 16 kHz, 200,000-step run exported as Audio-JEPA-base,
+not an exact reproduction of the ICME run, which used 32 kHz audio and
+100,000 training steps. The author reports better results for this newer
+checkpoint; the Audio-JEPA row above refers to this newer run. The original
+ICME checkpoint remains at
+[`ltuncay/Audio-JEPA`](https://huggingface.co/ltuncay/Audio-JEPA).
 
 ## Models
 

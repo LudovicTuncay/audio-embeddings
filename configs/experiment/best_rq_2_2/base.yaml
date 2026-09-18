@@ -1,0 +1,44 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_1/default
+  - _self_
+
+tags:
+  [
+    "audioset",
+    "best-rq-2.2",
+    "hmlp",
+    "fitted-kmeans",
+    "modern-vit",
+    "xares",
+    "cluster GPU",
+  ]
+
+run_name_prefix: best-rq-2-2-hmlp
+
+model:
+  _target_: src.models.best_rq22_module.BestRQ22Module
+  compile: true
+  compile_modules: [encoder, predictor]
+  optimizer:
+    fused: true
+  net:
+    patch_embed:
+      stem_type: hmlp
+      hmlp_kernel_schedule:
+        - [4, 4]
+        - [2, 1]
+        - [2, 1]
+        - [2, 1]
+        - [2, 1]
+        - [2, 1]
+
+data:
+  persistent_workers: true
+
+callbacks:
+  safetensors:
+    export_on_train_epoch_end: false
+  wandb_offline_checkpoint:
+    save_on_train_epoch_end: false

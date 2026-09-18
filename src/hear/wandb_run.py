@@ -72,8 +72,13 @@ def download_wandb_training_run(
     checkpoint_name: str = DEFAULT_CHECKPOINT_FILE,
     api: Any | None = None,
     progress_callback: Callable[[WandbDownloadProgress], None] | None = None,
+    require_overrides: bool = True,
 ) -> DownloadedWandbRun:
-    """Download only the run files required by the HEAR exporter."""
+    """Download a training config and checkpoint for portable model exporters.
+
+    HEAR also requires the original experiment overrides. Other consumers can
+    make that file optional while still downloading it when available.
+    """
 
     if api is None:
         import wandb
@@ -96,7 +101,10 @@ def download_wandb_training_run(
         if FALLBACK_CHECKPOINT_FILE in fallback_files:
             files.update(fallback_files)
             source_checkpoint_name = FALLBACK_CHECKPOINT_FILE
-    required_names = [*HYDRA_RUN_FILES, source_checkpoint_name]
+    required_names = [
+        *(HYDRA_RUN_FILES if require_overrides else HYDRA_RUN_FILES[:1]),
+        source_checkpoint_name,
+    ]
     missing = [name for name in required_names if name not in files]
     if missing:
         if checkpoint_name == DEFAULT_CHECKPOINT_FILE and checkpoint_name in missing:
@@ -112,7 +120,9 @@ def download_wandb_training_run(
 
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
-    for name in required_names:
+    download_names = [name for name in HYDRA_RUN_FILES if name in files]
+    download_names.append(source_checkpoint_name)
+    for name in download_names:
         remote_file = files[name]
         expected_size = max(0, int(getattr(remote_file, "size", 0) or 0))
         target = destination / name

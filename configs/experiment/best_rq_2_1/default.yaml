@@ -30,13 +30,6 @@ ckpt_path: null
 experiment_batch_size: 256
 experiment_num_workers: ${oc.decode:${oc.env:SLURM_CPUS_PER_TASK}}
 
-data:
-  data_dir: ${paths.data_dir}/AudioSet
-  train_h5: full_unbal_bal_train_wav.h5
-  train_csv: silent_files_full_unbal_bal_train_wav.csv
-  val_h5: eval_soxrhq.h5
-  val_csv: silent_files_eval_soxrhq.csv
-
 trainer:
   max_steps: 200000
 
