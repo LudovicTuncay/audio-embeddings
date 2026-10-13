@@ -1,12 +1,15 @@
 # Audio Embeddings
 
+[![BEST-RQ-2 paper: arXiv 2606.30700](https://img.shields.io/badge/arXiv-2606.30700-b31b1b.svg)](https://arxiv.org/abs/2606.30700)
+
 Self-supervised audio representation learning with PyTorch Lightning and Hydra.
 This repository contains Audio-JEPA, BEST-RQ, and the BEST-RQ-2 model family,
 with training recipes in [`configs/experiment/`](configs/experiment/).
 
 ## Hugging Face loading and fine-tuning
 
-Download the trained [BEST-RQ-2.2-base](https://huggingface.co/ltuncay/BEST-RQ-2.2-base),
+Download the trained [BEST-RQ-2.2-base-2M](https://huggingface.co/ltuncay/BEST-RQ-2.2-base-2M),
+[BEST-RQ-2.2-base](https://huggingface.co/ltuncay/BEST-RQ-2.2-base),
 [BEST-RQ-2.1-base](https://huggingface.co/ltuncay/BEST-RQ-2.1-base),
 [BEST-RQ-2](https://huggingface.co/ltuncay/BEST-RQ-2),
 [BEST-RQ-ViT](https://huggingface.co/ltuncay/BEST-RQ-ViT), or
@@ -20,14 +23,14 @@ installing this repository. Install the runtime dependencies first:
 pip install "torch>=2.9.1" "torchaudio>=2.9.1" "timm>=0.9" "einops>=0.7" "transformers>=4.57,<6"
 ```
 
-Use matching PyTorch and torchaudio versions. Start with BEST-RQ-2.2-base,
-the strongest model in the X-ARES comparison below:
+Use matching PyTorch and torchaudio versions. Start with BEST-RQ-2.2-base-2M,
+the model with the highest reported overall X-ARES scores below:
 
 ```python
 import torch
 from transformers import AutoFeatureExtractor, AutoModel
 
-model_name = "ltuncay/BEST-RQ-2.2-base"
+model_name = "ltuncay/BEST-RQ-2.2-base-2M"
 processor = AutoFeatureExtractor.from_pretrained(model_name, trust_remote_code=True)
 model = AutoModel.from_pretrained(model_name, trust_remote_code=True).eval()
 output_dim = model.config.encoder_kwargs["embed_dim"]  # 768
@@ -42,7 +45,7 @@ clip_embeddings = outputs.pooler_output        # [batch, 768]
 frame_embeddings = outputs.last_hidden_state  # [batch, frames, 768]
 ```
 
-Change `model_name` to any of the five repositories linked above. They share this
+Change `model_name` to any of the six repositories linked above. They share this
 API and expect mono 16 kHz audio. The feature extractor pads inputs but does not
 resample them. Custom model code requires `trust_remote_code=True`; `revision` is
 optional, and a full commit hash can be supplied to both loaders for reproducibility.
@@ -56,9 +59,10 @@ and Lightning checkpoint recovery retain their existing Hydra/Lightning workflow
 ## X-ARES results
 
 Scores on [X-ARES](https://arxiv.org/abs/2505.16369) (0–100, higher is better).
-Audio-JEPA, BEST-RQ (Conformer), BEST-RQ (ViT),
-and all BEST-RQ-2 variants reported below are trained on the **same AudioSet
-split for 200,000 steps**. The pretrained baselines are shown for comparison.
+Audio-JEPA, BEST-RQ (Conformer), BEST-RQ (ViT), and the original BEST-RQ-2
+variants below use the **same AudioSet split for 200,000 steps**.
+**BEST-RQ-2.2 (2M)** uses **2,000,000 steps**, with batch size 128 per GPU
+on two GPUs (effective batch 256). The pretrained baselines are shown for comparison.
 
 | Model | Speech | Music | Environment | Global Mean | Mean of Means | Training recipe |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -70,21 +74,52 @@ split for 200,000 steps**. The pretrained baselines are shown for comparison.
 | BEST-RQ (ViT) | 32.87 | 41.62 | 34.50 | 34.88 | 36.33 | [best_rq/audioset/default.yaml](configs/experiment/best_rq/audioset/default.yaml) |
 | BEST-RQ-2 (Interspeech 2026) | 38.49 | 54.40 | 46.39 | 43.21 | 46.43 | [best_rq_2/default.yaml](configs/experiment/best_rq_2/default.yaml) |
 | BEST-RQ-2.1 | 52.60 | 62.23 | 53.38 | 54.59 | 56.07 | [best_rq_2_1/masking/80.yaml](configs/experiment/best_rq_2_1/masking/80.yaml) |
-| BEST-RQ-2.2 | **53.78** | **63.90** | **55.71** | **56.11** | **57.80** | [best_rq_2_2/masking/80.yaml](configs/experiment/best_rq_2_2/masking/80.yaml) |
+| BEST-RQ-2.2 | 53.78 | 63.90 | 55.71 | 56.11 | 57.80 | [best_rq_2_2/masking/80.yaml](configs/experiment/best_rq_2_2/masking/80.yaml) |
+| BEST-RQ-2.2 (2M) | 58.62 | 65.74 | 61.80 | 58.77 | 62.05 | [ViT-B recipe + 2M overrides](#best-rq-22-2m-training) |
+| BEST-RQ-2.2 (2M, overlap50) | **60.87** | **65.78** | **65.90** | **61.13** | **64.18** | [ViT-B recipe + 2M overrides](#best-rq-22-2m-training) |
 
 Global Mean averages all benchmark task scores. Mean of Means gives equal
 weight to the Speech, Music, and Environment category means.
 
-Audio-JEPA scores were supplied by the author for W&B run
+The two 2M rows report the same training checkpoint with different extraction
+settings: [original evaluation](https://wandb.ai/tuncay-ludovic/X-ARES/runs/cw0rrt7o)
+and [50% overlapping windows](https://wandb.ai/tuncay-ludovic/X-ARES/runs/a7a3fy9z).
+Their scores use the logged **Combined** metric: equal weight for the linear-probe
+and k-NN aggregates, excluding unavailable tasks separately for each method.
+The earlier rows retain previously reported scores. Extraction and evaluation
+settings differ across runs, so this is not a controlled training-duration ablation.
+
+Audio-JEPA scores come from W&B run
 [`jp6l70l6`](https://wandb.ai/tuncay-ludovic/audio%20embeddings/runs/jp6l70l6).
 Its saved `audio_jepa/baseline` configuration matches the current
 [`audio_jepa/audioset/default.yaml`](configs/experiment/audio_jepa/audioset/default.yaml)
 recipe. This is the 16 kHz, 200,000-step run exported as Audio-JEPA-base,
 not an exact reproduction of the ICME run, which used 32 kHz audio and
-100,000 training steps. The author reports better results for this newer
-checkpoint; the Audio-JEPA row above refers to this newer run. The original
+100,000 training steps. This newer checkpoint performs better;
+the Audio-JEPA row above refers to this run. The original
 ICME checkpoint remains at
 [`ltuncay/Audio-JEPA`](https://huggingface.co/ltuncay/Audio-JEPA).
+
+## HEAR results
+
+Scores on [HEAR](https://arxiv.org/abs/2203.03022) (0–100, higher is better),
+using `overlap50_two_phase` extraction. All five project models cover all 19 tasks.
+BEST-RQ-2.2 (2M) was trained for 2,000,000 steps; the other rows use 200,000 steps.
+
+| Model | Speech | Music | Environment | Global Mean | Mean of Means | Coverage |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Audio-JEPA | 36.53 | 74.20 | 51.85 | 56.42 | 54.19 | 19/19 |
+| BEST-RQ-2 | 50.74 | 79.46 | 69.21 | 67.69 | 66.47 | 19/19 |
+| BEST-RQ-2.1 | 64.74 | 86.47 | 70.83 | 75.50 | 74.02 | 19/19 |
+| BEST-RQ-2.2 | 65.76 | 85.13 | 76.19 | 76.66 | 75.69 | 19/19 |
+| BEST-RQ-2.2 (2M) | 70.18 | 85.38 | 81.82 | 79.64 | 79.13 | 19/19 |
+
+The 2M scores come from [this W&B evaluation](https://wandb.ai/tuncay-ludovic/HEAR/runs/hear-v2-aa56c55deb6099f6); its checkpoint hash
+matches the released 2M checkpoint. The earlier rows retain the reported
+2026-09-19 W&B comparison. [Score sources and task-level 2M results](https://github.com/LudovicTuncay/audio-embeddings/blob/master/docs/data/best_rq_2_2_2m_results.json).
+These are arithmetic means of primary task scores, with equal task weighting for
+Global Mean and equal domain weighting for Mean of Means; they are not the
+challenge's standardized ranking. These evaluations precede the Transformers export.
 
 ## Models
 
@@ -120,6 +155,17 @@ with BEST-RQ targets and motivated BEST-RQ-2.
 **BEST-RQ-2.3** adds supervision on visible context tokens, while **BEST-RQ-3**
 explores a learnable front end for target generation. Both are **work in
 progress** and have not improved on BEST-RQ-2.2's X-ARES results so far.
+
+### BEST-RQ-2.2 2M training
+
+The [released 2M model](https://huggingface.co/ltuncay/BEST-RQ-2.2-base-2M)
+uses [the ViT-B recipe](configs/experiment/best_rq_2_2/scaling/vit_b.yaml) with
+`trainer.max_steps=2000000`, `experiment_batch_size=128`, `trainer.devices=2`,
+`trainer.strategy=ddp`, and `trainer.sync_batchnorm=true`.
+The saved checkpoint verifies 2,000,000 optimizer steps. The source is
+[W&B run `sq96rg53`](https://wandb.ai/tuncay-ludovic/audio%20embeddings/runs/sq96rg53).
+[Evaluation scores and provenance](docs/data/best_rq_2_2_2m_results.json) include
+both X-ARES extraction settings and all 19 HEAR task results.
 
 ## Setup and training
 

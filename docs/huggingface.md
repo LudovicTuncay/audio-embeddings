@@ -6,11 +6,12 @@ repository. Both local folders and Hub model IDs use the same API.
 
 ## Published models
 
-All five models are available under MIT with 768-dimensional embeddings and the
+All six models are available under MIT with 768-dimensional embeddings and the
 same Transformers loading API. Set `model_name` to any repository ID below.
 
 | Model repository | Source | Training-step evidence |
 | --- | --- | --- |
+| [ltuncay/BEST-RQ-2.2-base-2M](https://huggingface.co/ltuncay/BEST-RQ-2.2-base-2M) | W&B `sq96rg53` | Checkpoint metadata: 2,000,000 |
 | [ltuncay/BEST-RQ-2.2-base](https://huggingface.co/ltuncay/BEST-RQ-2.2-base) | W&B `sdmhgemo` | Checkpoint metadata: 200,000 |
 | [ltuncay/BEST-RQ-2.1-base](https://huggingface.co/ltuncay/BEST-RQ-2.1-base) | W&B `67d94qaa` | Finished run summary: 200,000; older checkpoint lacks step metadata |
 | [ltuncay/BEST-RQ-2](https://huggingface.co/ltuncay/BEST-RQ-2) | Existing AECC 2026 submission | Configured budget: 200,000; older checkpoint lacks step metadata |
