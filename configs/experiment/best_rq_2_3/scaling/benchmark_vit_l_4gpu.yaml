@@ -1,0 +1,25 @@
+# @package _global_
+defaults:
+  - /experiment/best_rq_2_3/scaling/vit_l_4gpu
+  - _self_
+run_name_prefix: best-rq-2-3-scaling-benchmark-vit-l-4gpu
+ckpt_path: null
+trainer:
+  limit_val_batches: 0
+  num_sanity_val_steps: 0
+  enable_checkpointing: false
+  profiler:
+    _target_: lightning.pytorch.profilers.SimpleProfiler
+    dirpath: ${paths.output_dir}
+    filename: benchmark-profile
+callbacks:
+  model_checkpoint: null
+  safetensors: null
+  wandb_offline_checkpoint: null
+  flops_profiler: null
+  visualization: null
+  benchmark:
+    _target_: src.callbacks.training_benchmark.TrainingBenchmark
+    report_path: ${paths.output_dir}/benchmark.json
+    warmup_steps: 100
+    stop_after_steps: 600

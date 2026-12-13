@@ -1,0 +1,20 @@
+# @package _global_
+defaults:
+  - /experiment/best_rq_2_3/scaling/vit_b
+  - _self_
+run_name_prefix: best-rq-2-3-vit-b-cooldown-pilot
+# 90k shared stable steps + 20k and 10k independent cooldowns = 120k work.
+trainer:
+  max_steps: 100000
+model:
+  lr_scheduler:
+    warmup_steps: 5000
+    decay_start_step: null
+    target_steps: [100000, 100000]
+    cooldown_steps: [10000, 20000]
+    # Preserve BOTH forks: the 80k fork is needed for a future 20% 100k target.
+    stable_checkpoint_top_k: -1
+    stable_checkpoint_monitor: null
+    stable_checkpoint_mode: min
+callbacks:
+  flops_profiler: null

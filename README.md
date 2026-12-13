@@ -8,12 +8,24 @@ with training recipes in [`configs/experiment/`](configs/experiment/).
 
 ## Hugging Face loading and fine-tuning
 
-Download the trained [BEST-RQ-2.2-base-2M](https://huggingface.co/ltuncay/BEST-RQ-2.2-base-2M),
+**BEST-RQ-2.3** includes separate whitening transforms for frame and clip embeddings.
+Choose a checkpoint by encoder size and training budget.
+
+| Encoder | Embedding dimensions | Training recipe |
+| --- | ---: | --- |
+| [ViT-T · 2M](https://huggingface.co/ltuncay/BEST-RQ-2.3-tiny-2M-whitened) | 192 | [ViT-T](configs/experiment/best_rq_2_3/scaling/multi_target_vit_t.yaml) |
+| [ViT-S · 2M](https://huggingface.co/ltuncay/BEST-RQ-2.3-small-2M-whitened) | 384 | [ViT-S](configs/experiment/best_rq_2_3/scaling/multi_target_vit_s.yaml) |
+| [ViT-M · 2M](https://huggingface.co/ltuncay/BEST-RQ-2.3-medium-2M-whitened) | 512 | [ViT-M](configs/experiment/best_rq_2_3/scaling/multi_target_vit_m.yaml) |
+| [ViT-B · 200k](https://huggingface.co/ltuncay/BEST-RQ-2.3-base-200k-whitened) | 768 | [ViT-B](configs/experiment/best_rq_2_3/scaling/multi_target_vit_b.yaml) |
+| [ViT-B · 2M](https://huggingface.co/ltuncay/BEST-RQ-2.3-base-2M-whitened) | 768 | [ViT-B](configs/experiment/best_rq_2_3/scaling/multi_target_vit_b.yaml) |
+| [ViT-L · 2M](https://huggingface.co/ltuncay/BEST-RQ-2.3-large-2M-whitened) | 1024 | [ViT-L](configs/experiment/best_rq_2_3/scaling/multi_target_vit_l.yaml) |
+
+Earlier releases include [BEST-RQ-2.2-base-2M](https://huggingface.co/ltuncay/BEST-RQ-2.2-base-2M),
 [BEST-RQ-2.2-base](https://huggingface.co/ltuncay/BEST-RQ-2.2-base),
 [BEST-RQ-2.1-base](https://huggingface.co/ltuncay/BEST-RQ-2.1-base),
 [BEST-RQ-2](https://huggingface.co/ltuncay/BEST-RQ-2),
 [BEST-RQ-ViT](https://huggingface.co/ltuncay/BEST-RQ-ViT), or
-[Audio-JEPA-base](https://huggingface.co/ltuncay/Audio-JEPA-base) encoders (AudioSet, MIT), or browse the
+[Audio-JEPA-base](https://huggingface.co/ltuncay/Audio-JEPA-base) encoders (AudioSet, MIT). Browse the
 [BEST-RQ-2 family collection](https://huggingface.co/collections/ltuncay/best-rq-2-family-6aad761396dfe31da48ff91a).
 
 Load a pretrained encoder directly with Transformers, without cloning or
@@ -23,14 +35,14 @@ installing this repository. Install the runtime dependencies first:
 pip install "torch>=2.9.1" "torchaudio>=2.9.1" "timm>=0.9" "einops>=0.7" "transformers>=4.57,<6"
 ```
 
-Use matching PyTorch and torchaudio versions. Start with BEST-RQ-2.2-base-2M,
-the model with the highest reported overall X-ARES scores below:
+Use matching PyTorch and torchaudio versions. This example loads the
+whitened BEST-RQ-2.3 ViT-B trained for two million steps.
 
 ```python
 import torch
 from transformers import AutoFeatureExtractor, AutoModel
 
-model_name = "ltuncay/BEST-RQ-2.2-base-2M"
+model_name = "ltuncay/BEST-RQ-2.3-base-2M-whitened"
 processor = AutoFeatureExtractor.from_pretrained(model_name, trust_remote_code=True)
 model = AutoModel.from_pretrained(model_name, trust_remote_code=True).eval()
 output_dim = model.config.encoder_kwargs["embed_dim"]  # 768
@@ -45,7 +57,7 @@ clip_embeddings = outputs.pooler_output        # [batch, 768]
 frame_embeddings = outputs.last_hidden_state  # [batch, frames, 768]
 ```
 
-Change `model_name` to any of the six repositories linked above. They share this
+Change `model_name` to any of the repositories linked above. They share this
 API and expect mono 16 kHz audio. The feature extractor pads inputs but does not
 resample them. Custom model code requires `trust_remote_code=True`; `revision` is
 optional, and a full commit hash can be supplied to both loaders for reproducibility.
@@ -76,15 +88,19 @@ on two GPUs (effective batch 256). The pretrained baselines are shown for compar
 | BEST-RQ-2.1 | 52.60 | 62.23 | 53.38 | 54.59 | 56.07 | [best_rq_2_1/masking/80.yaml](configs/experiment/best_rq_2_1/masking/80.yaml) |
 | BEST-RQ-2.2 | 53.78 | 63.90 | 55.71 | 56.11 | 57.80 | [best_rq_2_2/masking/80.yaml](configs/experiment/best_rq_2_2/masking/80.yaml) |
 | BEST-RQ-2.2 (2M) | 58.62 | 65.74 | 61.80 | 58.77 | 62.05 | [ViT-B recipe + 2M overrides](#best-rq-22-2m-training) |
-| BEST-RQ-2.2 (2M, overlap50) | **60.87** | **65.78** | **65.90** | **61.13** | **64.18** | [ViT-B recipe + 2M overrides](#best-rq-22-2m-training) |
+| BEST-RQ-2.2 (2M, overlap50) | 60.87 | 65.78 | 65.90 | 61.13 | 64.18 | [ViT-B recipe + 2M overrides](#best-rq-22-2m-training) |
+| BEST-RQ-2.3 (ViT-B, 200k, whitened) | 72.92 | 67.91 | 68.99 | 70.08 | 69.94 | [ViT-B](configs/experiment/best_rq_2_3/scaling/multi_target_vit_b.yaml) |
+| BEST-RQ-2.3 (ViT-B, 2M, whitened) | 75.21 | 68.63 | 69.38 | 71.69 | 71.07 | [ViT-B](configs/experiment/best_rq_2_3/scaling/multi_target_vit_b.yaml) |
+| BEST-RQ-2.3 (ViT-L, 2M, whitened) | **77.41** | **69.29** | **70.74** | **73.51** | **72.48** | [ViT-L](configs/experiment/best_rq_2_3/scaling/multi_target_vit_l.yaml) |
 
 Global Mean averages all benchmark task scores. Mean of Means gives equal
 weight to the Speech, Music, and Environment category means.
 
-The two 2M rows report the same training checkpoint with different extraction
+The two BEST-RQ-2.2 2M rows report the same training checkpoint with different extraction
 settings: [original evaluation](https://wandb.ai/tuncay-ludovic/X-ARES/runs/cw0rrt7o)
 and [50% overlapping windows](https://wandb.ai/tuncay-ludovic/X-ARES/runs/a7a3fy9z).
-Their scores use the logged **Combined** metric: equal weight for the linear-probe
+BEST-RQ-2.3 uses non-overlapping windows and whitened embeddings.
+These five rows use the **Combined** metric with equal weight for the linear-probe
 and k-NN aggregates, excluding unavailable tasks separately for each method.
 The earlier rows retain previously reported scores. Extraction and evaluation
 settings differ across runs, so this is not a controlled training-duration ablation.
@@ -102,24 +118,36 @@ ICME checkpoint remains at
 
 ## HEAR results
 
-Scores on [HEAR](https://arxiv.org/abs/2203.03022) (0–100, higher is better),
-using `overlap50_two_phase` extraction. All five project models cover all 19 tasks.
-BEST-RQ-2.2 (2M) was trained for 2,000,000 steps; the other rows use 200,000 steps.
+Scores on [HEAR](https://arxiv.org/abs/2203.03022) (0–100, higher is better).
+Project results use `overlap50_two_phase` W&B evaluations.
+The original challenge baselines use published leaderboard task scores.
+
+<!-- hear-summary:start -->
 
 | Model | Speech | Music | Environment | Global Mean | Mean of Means | Coverage |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| wav2vec2 | 60.63 (60.63) | 68.65 (68.65) | 60.35 (48.28) | 64.13 (60.76) | 63.21 (59.19) | 18/19 |
+| CREPE | 24.43 | 79.93 | 48.40 | 54.11 | 50.92 | 19/19 |
+| OpenL3 | 50.73 | 75.42 | 71.67 | 66.63 | 65.94 | 19/19 |
 | Audio-JEPA | 36.53 | 74.20 | 51.85 | 56.42 | 54.19 | 19/19 |
 | BEST-RQ-2 | 50.74 | 79.46 | 69.21 | 67.69 | 66.47 | 19/19 |
 | BEST-RQ-2.1 | 64.74 | 86.47 | 70.83 | 75.50 | 74.02 | 19/19 |
 | BEST-RQ-2.2 | 65.76 | 85.13 | 76.19 | 76.66 | 75.69 | 19/19 |
 | BEST-RQ-2.2 (2M) | 70.18 | 85.38 | 81.82 | 79.64 | 79.13 | 19/19 |
 
-The 2M scores come from [this W&B evaluation](https://wandb.ai/tuncay-ludovic/HEAR/runs/hear-v2-aa56c55deb6099f6); its checkpoint hash
-matches the released 2M checkpoint. The earlier rows retain the reported
-2026-09-19 W&B comparison. [Score sources and task-level 2M results](https://github.com/LudovicTuncay/audio-embeddings/blob/master/docs/data/best_rq_2_2_2m_results.json).
-These are arithmetic means of primary task scores, with equal task weighting for
-Global Mean and equal domain weighting for Mean of Means; they are not the
-challenge's standardized ranking. These evaluations precede the Transformers export.
+<!-- hear-summary:end -->
+
+Incomplete baseline rows show **supported-task mean (all-task mean)**, with
+missing tasks assigned **zero** in parentheses. Global Mean weights tasks
+equally; Mean of Means weights the three domains equally.
+All five project evaluations cover all 19 tasks. BEST-RQ-2.2 (2M) uses
+2,000,000 training steps; the other project rows use 200,000 steps.
+The [2M evaluation](https://wandb.ai/tuncay-ludovic/HEAR/runs/hear-v2-aa56c55deb6099f6) matches the released checkpoint hash.
+Historical baselines and project runs may use different probing/extraction settings.
+
+See the [HEAR tutorial](docs/hear_quickstart.md) to evaluate a local checkpoint
+or W&B training run, and the [full HEAR comparison](docs/hear_results.md) for
+all 34 leaderboard models, parameter counts, coverage, recipes, and sources.
 
 ## Models
 
@@ -152,9 +180,29 @@ followed by five 2 × 1 stages to embed each 128 × 4 strip.
 with an encoder–predictor architecture. **RQA-JEPA** combines this objective
 with BEST-RQ targets and motivated BEST-RQ-2.
 
-**BEST-RQ-2.3** adds supervision on visible context tokens, while **BEST-RQ-3**
-explores a learnable front end for target generation. Both are **work in
-progress** and have not improved on BEST-RQ-2.2's X-ARES results so far.
+**BEST-RQ-2.3** samples each training example independently. On average,
+a batch contains **80% YT-Temporal-1B (YT-1B) and 20% AudioSet**.
+The encoder sees the unmasked 20% of spectrogram patches. The predictor
+learns codes for masked patches only, using an 8,192-entry spherical e-means
+codebook fitted on AudioSet, corrected cross-entropy and a z-loss penalty.
+
+The [scaling runs](docs/best_rq_2_3_scaling.md) use Muon with AdamW, an effective
+batch of 256 and 5,000 warmup steps. Each checkpoint branches from the shared
+training run for a cosine cooldown over the final 10% of its step budget.
+
+After training, we fit separate whitening transforms to frame embeddings and
+mean-pooled clip embeddings on the balanced AudioSet training split. The released
+models apply both automatically with `native_one_phase`. Use `pooler_output` for
+clip features because averaging whitened frames gives a different result.
+
+**BEST-RQ-3** explores a learnable front end for target generation.
+
+Separate [BEST-RQ-2.3 loop candidates](docs/best_rq_2_3_loop_candidates.md)
+compare plain, additive, and gated encoder recurrence at 200k steps and 150k
+approximately matched-FLOP budgets, plus six-layer, two-pass controls at 200k
+steps. All use Muon LR `2e-4`, WSD, and corrected hard-target cross-entropy.
+These ten recipes retain the BEST-RQ-2.2 masked-only
+objective; paired WSD launches share training prefixes to produce both budgets.
 
 ### BEST-RQ-2.2 2M training
 
@@ -199,6 +247,38 @@ for evaluation, with the CSV manifests specified in
 [`configs/data/audioset.yaml`](configs/data/audioset.yaml). BEST-RQ-2.1 and
 BEST-RQ-2.2 also require a fitted codebook, selected via
 `BEST_RQ2_KMEANS_ARTIFACT` or `model.quantizer.artifact_path`.
+BEST-RQ-2.3 uses the bundled e-means codebook, [YT-1B shards](docs/yt1b_training.md)
+and `AudioSet/balanced_train_soxrhq.h5` for whitening.
+
+AudioSet loading supports both legacy 32 kHz int16 and pre-resampled 16 kHz
+int16 HDF5 files, including per-clip scales that preserve resampling peaks.
+See [AudioSet storage and verified conversion](docs/audioset-storage.txt) for the
+format, disk requirements, and resumable conversion commands.
+
+For four-GPU worker benchmarks, compilation options, and logging cadence, see
+the [training performance guide](docs/training_performance.md).
+
+### Review Slurm logs and sync W&B runs
+
+```bash
+uv run scripts/review_slurm_logs.sh
+uv run scripts/review_slurm_logs.sh --since 24h --dry-run
+uv run scripts/review_slurm_logs.sh --include-synced
+```
+
+The review shows each job's status, log location, and W&B sync target. Choose
+`s` to sync, `n` or Enter to defer, or `v` to move the log into `logs/slurm/never/`.
+Choose `q` to cancel the review before any uploads or file moves. Decisions are
+applied after the review; `--dry-run` previews everything without prompting or
+changing files. Colors are automatic in terminals and respect `NO_COLOR`.
+
+Selected runs are synced with W&B's `--include-synced` option, so stale `.synced`
+markers from older clients cannot silently skip the upload. If a previous review
+already moved logs into `logs/slurm/synced/` without uploading their runs, use the
+review script's `--include-synced` option to select those logs again. WSD stable
+and cooldown runs are grouped under one decision, with their Hydra snapshots
+included. Failed uploads keep the log in place and return a nonzero exit status.
+Logs without a sync command are reported separately; they may still be running.
 
 ## Development
 

@@ -16,8 +16,7 @@ logs/
 *.h5
 
 # Generated evaluation artifacts
-/artifacts/hear/
-/artifacts/huggingface/
+/artifacts/
 /output/
 
 # Data

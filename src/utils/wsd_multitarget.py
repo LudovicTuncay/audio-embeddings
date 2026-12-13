@@ -38,10 +38,16 @@ class WSDMultiTargetPlan:
     stable_checkpoint_top_k: int
     monitor: str | None
     mode: str
+    additional_stable_steps: tuple[int, ...] = ()
 
     @property
     def fork_steps(self) -> tuple[int, ...]:
-        return tuple(sorted({target.decay_start_step for target in self.targets}))
+        return tuple(
+            sorted(
+                {target.decay_start_step for target in self.targets}
+                | set(self.additional_stable_steps)
+            )
+        )
 
     @property
     def stable_end_step(self) -> int:
@@ -131,8 +137,6 @@ def build_wsd_multitarget_plan(
     ]
     if not targets:
         raise ValueError("target_steps must not be empty")
-    if len(set(targets)) != len(targets):
-        raise ValueError(f"target_steps must be unique, got {targets}")
 
     raw_cooldowns = scheduler_config.get("cooldown_steps")
     if isinstance(raw_cooldowns, Sequence) and not isinstance(
@@ -169,9 +173,37 @@ def build_wsd_multitarget_plan(
             )
         )
 
+    identities = [
+        (target.target_steps, target.cooldown_steps) for target in planned_targets
+    ]
+    if len(set(identities)) != len(identities):
+        raise ValueError("target_steps/cooldown_steps pairs must be unique")
+
     top_k = int(scheduler_config.get("stable_checkpoint_top_k", default_top_k))
     if top_k < -1:
         raise ValueError(f"stable_checkpoint_top_k must be -1 or >= 0, got {top_k}")
+    raw_additional = scheduler_config.get("additional_stable_steps", [])
+    if not isinstance(raw_additional, Sequence) or isinstance(
+        raw_additional, (str, bytes)
+    ):
+        raise TypeError("additional_stable_steps must be a list of optimizer steps")
+    additional = tuple(
+        sorted(
+            {
+                _as_int_steps(value, field="additional_stable_steps")
+                for value in raw_additional
+            }
+        )
+    )
+    stable_end = max(target.decay_start_step for target in planned_targets)
+    if any(not warmup_steps < step <= stable_end for step in additional):
+        raise ValueError(
+            "additional_stable_steps must be after warmup and within the stable trajectory"
+        )
+    if additional and top_k != -1:
+        raise ValueError(
+            "additional_stable_steps requires stable_checkpoint_top_k=-1 to retain all forks"
+        )
     mode = str(scheduler_config.get("stable_checkpoint_mode", default_mode)).lower()
     if mode not in {"min", "max"}:
         raise ValueError(f"stable checkpoint mode must be min or max, got {mode!r}")
@@ -184,6 +216,7 @@ def build_wsd_multitarget_plan(
         stable_checkpoint_top_k=top_k,
         monitor=monitor,
         mode=mode,
+        additional_stable_steps=additional,
     )
 
 

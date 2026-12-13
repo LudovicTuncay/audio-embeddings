@@ -337,7 +337,8 @@ def test_best_rq_2_2_500k_scaling_variants(
     assert cfg.model.net.encoder.embed_dim == expected_embed_dim
     assert cfg.model.net.encoder.depth == expected_depth
     assert cfg.model.net.encoder.num_heads == expected_num_heads
-    assert cfg.model.net.predictor.embed_dim == 768
+    assert cfg.model.net.predictor.embed_dim == expected_embed_dim
+    assert cfg.model.net.predictor.num_heads == expected_num_heads
     assert cfg.experiment_batch_size == expected_batch_size
     assert cfg.trainer.log_every_n_steps == 50
     assert cfg.trainer.precision == "bf16-mixed"
@@ -438,7 +439,8 @@ def test_best_rq_2_2_multitarget_1m_scaling_configs(
     assert cfg.model.net.encoder.embed_dim == expected_embed_dim
     assert cfg.model.net.encoder.depth == expected_depth
     assert cfg.model.net.encoder.num_heads == 16
-    assert cfg.model.net.predictor.embed_dim == 768
+    assert cfg.model.net.predictor.embed_dim == expected_embed_dim
+    assert cfg.model.net.predictor.num_heads == 16
     assert cfg.model.lr_scheduler.warmup_steps == 10000
     assert list(cfg.model.lr_scheduler.target_steps) == [
         100000,
@@ -448,6 +450,31 @@ def test_best_rq_2_2_multitarget_1m_scaling_configs(
         1000000,
     ]
     assert cfg.model.lr_scheduler.cooldown_steps == 0.1
+
+
+@pytest.mark.parametrize(
+    ("experiment", "expected_embed_dim", "expected_heads"),
+    [
+        ("best_rq_2_2/masking/80", 768, 12),
+        ("best_rq_2_2/yt1b/audioset_20_vit_l_cosine_2m", 1024, 16),
+        ("best_rq_2_2/yt1b/audioset_20_vit_l_wsd_2m", 1024, 16),
+        ("best_rq_2_2/audioset_200k/ed1536", 1536, 24),
+    ],
+)
+def test_best_rq_2_2_predictor_matches_encoder(
+    experiment: str,
+    expected_embed_dim: int,
+    expected_heads: int,
+) -> None:
+    GlobalHydra.instance().clear()
+
+    with initialize(version_base="1.3", config_path="../configs"):
+        cfg = compose(config_name="train.yaml", overrides=[f"experiment={experiment}"])
+
+    assert cfg.model.net.encoder.embed_dim == expected_embed_dim
+    assert cfg.model.net.predictor.embed_dim == expected_embed_dim
+    assert cfg.model.net.predictor.num_heads == expected_heads
+    assert cfg.model.net.predictor.depth == 4
 
 
 def test_best_rq_2_3_default_uses_distance_weighted_context() -> None:

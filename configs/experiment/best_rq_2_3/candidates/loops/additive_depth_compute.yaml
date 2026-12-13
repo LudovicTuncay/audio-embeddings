@@ -1,0 +1,21 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_3/candidates/loops/additive
+  - _self_
+
+# Six shared blocks evaluated twice match the baseline's twelve block evaluations.
+# Feedback projections and the extra final norm retain a small additional cost.
+tags: [audioset, best-rq-2.3-candidate, loops, additive, depth-compute, muon, lr2e-4, wsd, corrected-ce, 200k]
+run_name_prefix: best-rq-2-3-candidate-loop-additive-depth-compute-muon-wsd
+
+model:
+  net:
+    encoder:
+      depth: 6
+
+trainer:
+  max_steps: 200000
+
+loop_control:
+  budget: matched_compute_depth

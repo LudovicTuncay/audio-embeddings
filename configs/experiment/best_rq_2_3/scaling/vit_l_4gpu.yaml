@@ -1,0 +1,9 @@
+# @package _global_
+defaults:
+  - /experiment/best_rq_2_3/scaling/vit_l
+  - _self_
+trainer:
+  devices: 4
+  strategy: ddp
+  sync_batchnorm: true
+  accumulate_grad_batches: 1

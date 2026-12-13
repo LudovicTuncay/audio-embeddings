@@ -2,6 +2,7 @@ import copy
 import functools
 
 import hydra
+import pytest
 import torch
 from hydra import compose
 from hydra import initialize
@@ -13,6 +14,7 @@ from omegaconf import open_dict
 from src.models.best_rq2_module import BestRQ2Module
 from src.models.best_rq3_module import BestRQ3Module
 from src.utils.optimizers import HybridMuonAdamW
+from src.utils.optimizers import RowSplitMuon
 from src.utils.optimizers import build_optimizer
 
 
@@ -310,3 +312,213 @@ def test_best_rq2_muon_config_overrides_are_applied(cfg_train: DictConfig) -> No
 
     assert isinstance(optimizer, HybridMuonAdamW)
     assert scheduler.base_lrs == [5e-4, 5e-4]
+
+
+def _muon_steps(optimizer: torch.optim.Optimizer, params, grads) -> None:
+    for step_grads in grads:
+        for parameter, grad in zip(params, step_grads):
+            parameter.grad = grad.clone()
+        optimizer.step()
+
+
+def test_row_split_muon_without_splits_matches_torch_muon() -> None:
+    torch.manual_seed(0)
+    initial = [torch.randn(12, 6), torch.randn(6, 9)]
+    grads = [[torch.randn_like(p) for p in initial] for _ in range(4)]
+    kwargs = {"lr": 1e-2, "weight_decay": 0.1, "adjust_lr_fn": "match_rms_adamw"}
+
+    reference = [torch.nn.Parameter(p.clone()) for p in initial]
+    _muon_steps(torch.optim.Muon(reference, **kwargs), reference, grads)
+    candidate = [torch.nn.Parameter(p.clone()) for p in initial]
+    _muon_steps(RowSplitMuon(candidate, fused=False, **kwargs), candidate, grads)
+
+    for expected, actual in zip(reference, candidate):
+        assert torch.equal(expected, actual)
+
+
+def test_row_split_muon_matches_separate_q_k_v_matrices() -> None:
+    torch.manual_seed(0)
+    d = 8
+    fused_initial = torch.randn(3 * d, d)
+    fused_grads = [[torch.randn(3 * d, d)] for _ in range(4)]
+
+    for adjust_lr_fn in (None, "match_rms_adamw"):
+        for nesterov in (True, False):
+            kwargs = {
+                "lr": 1e-2,
+                "weight_decay": 0.1,
+                "nesterov": nesterov,
+                "adjust_lr_fn": adjust_lr_fn,
+            }
+            separate = [
+                torch.nn.Parameter(block.clone()) for block in fused_initial.chunk(3)
+            ]
+            separate_grads = [list(g.chunk(3)) for (g,) in fused_grads]
+            _muon_steps(torch.optim.Muon(separate, **kwargs), separate, separate_grads)
+
+            fused = torch.nn.Parameter(fused_initial.clone())
+            optimizer = RowSplitMuon(
+                [fused], row_splits={fused: 3}, fused=False, **kwargs
+            )
+            _muon_steps(optimizer, [fused], fused_grads)
+
+            assert torch.equal(fused, torch.cat(list(separate)))
+
+
+def test_build_optimizer_splits_only_qkv_weights() -> None:
+    module = _make_tiny_best_rq2()
+    names = {id(p): n for n, p in module.named_parameters()}
+
+    optimizer = build_optimizer(module=module, name="muon", adamw={"lr": 1e-3})
+    split_names = {names[i] for i in optimizer.muon_optimizer._row_splits}
+    assert split_names == {
+        "encoder.blocks.0.attn.qkv.weight",
+        "predictor.blocks.0.attn.qkv.weight",
+    }
+    assert set(optimizer.muon_optimizer._row_splits.values()) == {3}
+
+    whole = build_optimizer(
+        module=module, name="muon", adamw={"lr": 1e-3}, split_qkv=False
+    )
+    assert whole.muon_optimizer._row_splits == {}
+
+
+def test_row_split_muon_loads_state_saved_by_torch_muon() -> None:
+    """Muon checkpoints written before the split resume unchanged."""
+    module = _make_tiny_best_rq2()
+    torch.manual_seed(0)
+    for parameter in module.parameters():
+        parameter.grad = torch.randn_like(parameter)
+    current = build_optimizer(module=module, name="muon", adamw={"lr": 1e-3})
+    muon_params = current.muon_optimizer.param_groups[0]["params"]
+
+    previous = torch.optim.Muon(muon_params, lr=1e-3)
+    previous.step()
+    saved = copy.deepcopy(previous.state_dict())
+
+    current.muon_optimizer.load_state_dict(saved)
+    assert current.muon_optimizer.state_dict()["state"].keys() == saved["state"].keys()
+    for index, parameter in enumerate(muon_params):
+        assert torch.equal(
+            current.muon_optimizer.state[parameter]["momentum_buffer"],
+            saved["state"][index]["momentum_buffer"],
+        )
+    current.step()
+
+
+def test_qkv_split_hint_is_not_in_the_state_dict() -> None:
+    module = _make_tiny_best_rq2()
+    assert module.encoder.blocks[0].attn.qkv.muon_row_splits == 3
+    assert not any("muon_row_splits" in key for key in module.state_dict())
+
+
+def _fused_and_per_matrix_muon(
+    initial: list[torch.Tensor],
+    grads: list[list[torch.Tensor]],
+    row_splits: dict[int, int],
+    **kwargs,
+) -> tuple[list[torch.nn.Parameter], list[torch.nn.Parameter], list, list]:
+    results = []
+    for fused in (False, True):
+        params = [torch.nn.Parameter(p.clone()) for p in initial]
+        optimizer = RowSplitMuon(
+            params,
+            row_splits={params[i]: s for i, s in row_splits.items()},
+            fused=fused,
+            compile_update=False,
+            **kwargs,
+        )
+        _muon_steps(optimizer, params, grads)
+        results.append((params, optimizer))
+    (per_matrix, per_matrix_opt), (fused, fused_opt) = results
+    return per_matrix, fused, per_matrix_opt, fused_opt
+
+
+def test_fused_muon_matches_per_matrix_steps() -> None:
+    """Batched Newton-Schulz over same-shape blocks: same step up to BF16 rounding."""
+    torch.manual_seed(0)
+    # Two fused QKV-like weights, two of their block shape, one wide, one tall.
+    initial = [
+        torch.randn(24, 8),
+        torch.randn(24, 8),
+        torch.randn(8, 8),
+        torch.randn(8, 8),
+        torch.randn(8, 20),
+        torch.randn(20, 8),
+    ]
+    grads = [[torch.randn_like(p) for p in initial] for _ in range(4)]
+    for nesterov in (True, False):
+        for adjust_lr_fn in (None, "match_rms_adamw"):
+            kwargs = {
+                "lr": 1e-2,
+                "weight_decay": 0.1,
+                "nesterov": nesterov,
+                "adjust_lr_fn": adjust_lr_fn,
+            }
+            per_matrix, fused, per_matrix_opt, fused_opt = _fused_and_per_matrix_muon(
+                initial, grads, {0: 3, 1: 3}, **kwargs
+            )
+            for start, expected, actual in zip(initial, per_matrix, fused):
+                # The difference is BF16 rounding inside Newton-Schulz, small
+                # next to the four steps' total change.
+                step = (expected - start).abs().max()
+                assert (actual - expected).abs().max() <= 0.02 * step
+            for expected, actual in zip(per_matrix, fused):
+                torch.testing.assert_close(
+                    fused_opt.state[actual]["momentum_buffer"],
+                    per_matrix_opt.state[expected]["momentum_buffer"],
+                )
+
+
+def test_fused_muon_state_dict_matches_per_matrix_layout() -> None:
+    """Checkpoints move between the fused and per-matrix steps unchanged."""
+    torch.manual_seed(0)
+    initial = [torch.randn(24, 8), torch.randn(8, 20)]
+    grads = [[torch.randn_like(p) for p in initial] for _ in range(2)]
+    _, _, per_matrix_opt, fused_opt = _fused_and_per_matrix_muon(
+        initial, grads, {0: 3}, lr=1e-2
+    )
+    per_matrix_state = per_matrix_opt.state_dict()
+    fused_state = fused_opt.state_dict()
+    assert per_matrix_state["param_groups"] == fused_state["param_groups"]
+    assert per_matrix_state["state"].keys() == fused_state["state"].keys()
+
+    params = [torch.nn.Parameter(p.clone()) for p in initial]
+    resumed = RowSplitMuon(params, row_splits={params[0]: 3}, lr=1e-2)
+    resumed.load_state_dict(per_matrix_state)
+    _muon_steps(resumed, params, grads)
+
+
+def test_build_optimizer_uses_fused_muon_by_default() -> None:
+    module = _make_tiny_best_rq2()
+    optimizer = build_optimizer(module=module, name="muon", adamw={"lr": 1e-3})
+    assert optimizer.muon_optimizer.fused
+    assert optimizer.muon_optimizer.compile_update
+    per_matrix = build_optimizer(
+        module=module,
+        name="muon",
+        adamw={"lr": 1e-3},
+        muon={"fused": False},
+    )
+    assert not per_matrix.muon_optimizer.fused
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_compiled_fused_muon_matches_eager_fused_on_cuda() -> None:
+    torch.manual_seed(0)
+    initial = [torch.randn(96, 32, device="cuda"), torch.randn(32, 80, device="cuda")]
+    grads = [[torch.randn_like(p) for p in initial] for _ in range(3)]
+    results = []
+    for compile_update in (False, True):
+        params = [torch.nn.Parameter(p.clone()) for p in initial]
+        optimizer = RowSplitMuon(
+            params,
+            row_splits={params[0]: 3},
+            lr=1e-2,
+            compile_update=compile_update,
+        )
+        _muon_steps(optimizer, params, grads)
+        results.append(params)
+    for start, eager, compiled in zip(initial, *results):
+        step = (eager - start).abs().max()
+        assert (compiled - eager).abs().max() <= 0.02 * step

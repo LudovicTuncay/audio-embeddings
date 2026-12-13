@@ -1,0 +1,31 @@
+# @package _global_
+# Opt-in local performance settings; validate throughput on each target GPU.
+defaults:
+  - /experiment/best_rq_2_2/scaling/vit_b
+  - _self_
+
+run_name_prefix: best-rq-2-2-hmlp-performance
+
+trainer:
+  benchmark: true
+
+model:
+  compile_loss: true
+  compile_modules: [encoder, predictor, predictor_input_proj, rq_proj]
+  compile_options:
+    # CUDA graphs currently conflict with persistent RoPE caches.
+    mode: max-autotune-no-cudagraphs
+  net:
+    spectrogram:
+      # One fused pass from STFT to mel power instead of complex div/abs/pow.
+      fused_log_mel: true
+    patch_embed:
+      channels_last: true
+      # Same parameters and outputs as the convolutions, as row GEMMs.
+      hmlp_gemm: true
+    # Short visible/full token sequences: memory-efficient SDPA beat
+    # FlashAttention on the RTX 4070 Ti SUPER; re-check on H100.
+    encoder:
+      sdpa_backend: efficient
+    predictor:
+      sdpa_backend: efficient

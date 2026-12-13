@@ -1,5 +1,6 @@
 import pytest
 import torch
+import torchaudio
 
 from src.models.components.spectrogram import Spectrogram
 
@@ -121,3 +122,36 @@ def test_complex_mel_silence_stays_zero() -> None:
     output = spectrogram(torch.zeros(2, 1, 640))
 
     assert torch.count_nonzero(output) == 0
+
+
+@pytest.mark.parametrize("win_length", [3, 5, 9])
+def test_deltas_match_torchaudio_compute_deltas(win_length: int) -> None:
+    from src.models.components.spectrogram import _deltas
+
+    spec = torch.randn(2, 3, 8, 17, dtype=torch.float64)
+    torch.testing.assert_close(
+        _deltas(spec, win_length),
+        torchaudio.functional.compute_deltas(
+            spec, win_length=win_length, mode="replicate"
+        ),
+    )
+
+
+def test_deltas_stay_float32_under_autocast() -> None:
+    spectrogram = Spectrogram(
+        sample_rate=16_000,
+        n_fft=256,
+        win_length=256,
+        hop_length=64,
+        n_mels=32,
+        f_max=8_000,
+        representation="complex_mel",
+        add_delta=True,
+        add_delta_delta=True,
+    )
+    waveform = torch.randn(2, 1, 640)
+    reference = spectrogram(waveform)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        autocast = spectrogram(waveform)
+    assert autocast.dtype == torch.float32
+    torch.testing.assert_close(autocast, reference)

@@ -55,7 +55,7 @@ def main(argv: Sequence[str] | None = None) -> Path:
         "--model-name", help="Display name for the generated model card"
     )
     parser.add_argument(
-        "--extraction-preset", choices=sorted(PRESETS), default="overlap50_two_phase"
+        "--extraction-preset", choices=sorted(PRESETS), default="native_one_phase"
     )
     args = parser.parse_args(argv)
     if (args.mock or args.wandb_run) and args.config:

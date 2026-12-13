@@ -1,0 +1,354 @@
+Local training performance experiment — 2026-10-21
+
+Scope
+RTX 4070 Ti SUPER, BF16 mixed precision, BEST-RQ-2.2 ViT B/L/H,
+128x512 and 128x1024 spectrograms, 128x4 patches, fixed 80% masking.
+B uses batch 16, L batch 4, H batch 1. One optimizer update per batch.
+Do not compare time-to-train across these rows as equal amounts of training data.
+
+Stages
+Before: torch 2.9.1+cu128, TorchCodec 0.9.1, original scaling recipe.
+Round 1: torch 2.14.1+cu130, TorchCodec 0.17.0, original scaling recipe.
+Round 2: the upgraded stack plus the opt-in performance recipe.
+Companion libraries/CUDA/Triton also changed: this is a stack comparison,
+not an isolated attribution of every gain to the PyTorch package alone.
+TorchCodec is not on the AudioSet HDF5 loader's training hot path.
+
+Round 2 settings
+- Channels-last weights and inputs for the convolutional hMLP patch stem.
+- cuDNN algorithm benchmarking for the fixed convolution shapes.
+- Compile encoder and predictor. ViT-B also compiles predictor_input_proj and rq_proj.
+- Compile hard-target cross-entropy plus z-loss during training.
+- ViT-B uses max-autotune-no-cudagraphs; L/H use default mode because the
+  narrower compilation scope was selected using the ViT-L small-batch ablation.
+  CUDA graphs failed with persistent RoPE
+  caches during the exploratory run and are deliberately not enabled.
+These settings preserve model architecture, objective and checkpoint keys.
+AdamW checkpoint loading aligns convolution momentum storage with the destination
+parameter layout, allowing resumes in either memory-format direction.
+Soft-target/RVQ paths retain their existing loss behavior.
+Existing scaling recipes retain their original settings; performance/vit_b,
+performance/vit_l and performance/vit_h are opt-in alternatives.
+
+Method
+scripts/benchmark_torch_training.py composes the actual training model config,
+uses profile_train_loss, BF16 autocast, backward and fused AdamW. It includes
+spectrogram generation, fitted-codebook targets, masking, hMLP, encoder,
+predictor and loss. It excludes Lightning logging, scheduler orchestration,
+validation, checkpoint saving, distributed communication and compilation startup.
+Synthetic waveforms reside on GPU. Each model uses fixed inputs with randomized
+masks; loss checks only establish finite short-run behavior, not convergence.
+Each final measurement has 80 warmup steps and five windows of 100 steps.
+Median window time determines throughput and speedup. The CSV also records
+minimum and maximum window times. Profiling is a separate, untimed pass.
+
+The AudioSet comparison reads existing HDF5 files in read-only mode, includes
+loading/resampling/H2D, uses 4 workers, and repeats a fixed sampling seed.
+The baseline is rerun last to control for warm filesystem-cache effects.
+This is not a cold-storage or whole-dataset traversal benchmark.
+No dataset files were modified or rewritten.
+
+Results
+See logs/torch-upgrade-benchmark/comparison.html, comparison.csv and comparison.json.
+Raw per-stage JSON/log files and CUDA traces are in the same directory.
+profile-summary.json categorizes non-overlapping kernel events, not nested
+operator totals. Percentages refer to profiled GPU kernel time, not wall time.
+100k-step projection = median seconds per optimizer step * 100000.
+Actual end-to-end jobs take longer and depend on batch size and data throughput.
+These local results do not establish H100 speedups or H100 training durations.
+
+Reproduce locally (from the project root)
+uv sync --locked --all-groups
+OMP_NUM_THREADS=4 uv run --no-sync python scripts/benchmark_torch_training.py --variant b --width 512 --batch 16 --warmup 80 --steps 100 --repeats 5 --output logs/control.json
+OMP_NUM_THREADS=4 uv run --no-sync python scripts/benchmark_torch_training.py --performance --variant b --width 512 --batch 16 --warmup 80 --steps 100 --repeats 5 --output logs/optimized.json
+Use --variant l --batch 4, or --variant h --batch 1, for the local larger models.
+Use --width 1024 for the longer input; the script updates all relevant geometry.
+Add --data-dir /path/to/existing/AudioSet --workers 4 for read-only loader timing
+at width 512. Add --profile for a separate five-step CUDA profile.
+The preserved original manifests are in
+logs/torch-upgrade-benchmark/baseline-environment/{pyproject.toml,uv.lock}.
+The original environment for this session is /tmp/audio-torch-upgrade/baseline;
+select it with uv run --project /tmp/audio-torch-upgrade/baseline --no-sync.
+
+Training configuration
+uv run src/train.py experiment=best_rq_2_2/performance/vit_b
+Matching cluster submission (review data paths, driver compatibility and batch
+size on the destination first):
+uv run slurm_scripts/submit.py best_rq_2_2/performance/vit_b --gpus 1 --time 20:00:00 --dry-run
+The performance recipes inherit production batch sizes, not the small benchmark
+batches. The ViT-H recipe is not a claim that batch 64 fits this local GPU.
+
+Validation and interpretation
+83 targeted tests passed across the initial run and targeted recheck. Four
+existing soft/hybrid mock-data smoke cases required removal of the inherited
+AudioSet-only train_drop_last option; the model/data implementation was not
+changed to accommodate the mock loader.
+The performance recipe completed a config-backed CPU Lightning training and
+validation step with a tiny mock model (transformer compile backend=eager,
+compiled loss active; fused AdamW validated separately on CUDA).
+GPU checks compared eager/compiled loss and gradients for FP32 and BF16, stem
+outputs/input gradients, and fused AdamW resumes in both memory-format directions.
+The resume-update maximum parameter error was zero in both directions.
+Ruff check/format and git diff --check passed.
+
+Main remaining cost at the measured local batches
+B: GEMM/tensor-core kernels accounted for about 41-47% of profiled GPU kernel
+   time; fused AdamW for 15-24%.
+L: fused AdamW accounted for about 41-50% of profiled GPU kernel time.
+H: fused AdamW accounted for about 52-56% of profiled GPU kernel time.
+These are non-overlapping kernel categories, not end-to-end wall-time shares.
+The read-only 4-worker AudioSet loader kept up: main-thread prefetched batch
+retrieval averaged around 0.04-0.05 ms per step. Real-data throughput was close
+to GPU-resident-input throughput; this local run was primarily GPU-bound.
+
+The next useful experiment is larger per-GPU microbatches, especially B/L,
+while preserving the intended effective training batch and checking training
+behavior. Peak allocated tensor memory in the optimized runs was B 2.25-2.91 GiB,
+L 5.48-5.53 GiB and H 10.79-10.81 GiB; CUDA reserved/context and desktop memory
+are additional. The benchmark batches are conservative, not measured maxima.
+Re-profile the loader and GPU on H100 at the intended production batch sizes.
+The local gains justify an H100 trial, but do not establish H100 speedups.
+
+
+ViT-B follow-up — 2026-10-22 (performance/vit_b only)
+Workload: production effective batch 256 with one AdamW step per 256 samples
+(width 512: microbatch 256; width 1024: 128 x 2 gradient accumulation, the
+largest that fits 16 GB). The earlier rows above used batch 16 and one AdamW
+step per 16 samples, which overweights AdamW 16x relative to the real recipe.
+Benchmark: scripts/benchmark_torch_training.py --accumulate; 15 warmup, five
+windows of 10 optimizer steps, median. Baseline re-run at the end as a control.
+
+                      before (perf recipe)   after          speedup
+width 512,  256x1     258.9 ms/step          220.7 ms/step  1.17x
+width 1024, 128x2     493.9 ms/step          442.7 ms/step  1.12x
+batch 16 (continuity) 512: 25.16 -> 23.27 ms  1024: 39.17 -> 36.56 ms
+
+Changes (all preserve parameters, checkpoint keys and the objective):
+- extract_spectrogram_patches: reshape/permute instead of F.unfold (im2col).
+  Bit-identical; unconditional. ~5% at batch 256.
+- spectrogram.fused_log_mel: STFT real/imag -> power -> mel -> dB in one
+  compiled kernel instead of complex div/abs/pow/cast passes (10.5 -> 5.0 ms per
+  128 clips). Values bit-identical for 99.9% of bins under BF16 autocast; the
+  rest differ by one BF16 rounding step (<= 0.034 dB).
+- patch_embed.hmlp_gemm: the hMLP stride==kernel convolutions as GEMMs over
+  (b, w, h)-ordered rows, so every (2,1) merge is a view; BatchNorm over rows is
+  BatchNorm2d over (B, H, W). FP32 outputs, input/parameter gradients and BN
+  running stats match the conv path to ~1e-6 relative.
+- encoder/predictor.sdpa_backend=efficient: memory-efficient SDPA beat
+  FlashAttention for the short sequences (26-51 visible, 128-256 full tokens);
+  ~4% at width 512, neutral for the 256-token predictor. Re-check on H100.
+Full-model check (logs/vit-b-push/equivalence.py -> equivalence-b-512.json):
+FP32 loss identical, median gradient difference 3e-6; 60 BF16 AdamW steps on
+identical inputs/masks stay within 0.0016 loss of the original path.
+
+Tried, not adopted:
+- Compiling spectrogram/patch_embed modules wholesale: no gain.
+- Inductor GEMM autotuning: disabled on this 66-SM GPU ("Not enough SMs");
+  forcing it (benchmark --force-gemm-autotune) gave 220.9 -> 214.6 ms (~3%) at
+  ~9 min extra compile. H100 already autotunes under max-autotune.
+- Stage-1 stem as recomputable pointwise ops: slower.
+Note: Inductor's on-disk cache does not key on global SDPA flags or monkeypatches;
+use TORCHINDUCTOR_FORCE_DISABLE_CACHES=1 when comparing such toggles.
+
+Remaining profile at batch 128 (width 512 / 1024, share of GPU kernel time):
+GEMMs 55% / 57% at ~80 TFLOPS of ~85-88 achievable BF16; fused Triton
+elementwise/norm kernels ~20% (bandwidth-bound); hMLP stem BN/GELU ~9-10%;
+attention ~5%; AdamW ~2% at batch 256. FP8 GEMMs measure ~170 TFLOPS on this
+GPU, the main lever left, but it changes training numerics and needs its own
+convergence validation.
+
+H100 round — 2026-10-22 (Jean Zay gpu_p6, 1x H100 80GB SXM, BF16 mixed)
+------------------------------------------------------------------------
+Real training = src/train.py with the AudioSet HDF5 loader (24 workers, 24 CPUs),
+TrainingBenchmark callback, 600 steps, first 200 excluded (compile + warmup), no
+validation/checkpointing. "Production" = master + torch 2.9.1 + the
+audioset_200k recipe as submitted today. "New" = this branch +
+`+perf=h100` (now `+perf=throughput`).
+Batch 256 per optimizer step, 1 GPU.
+
+                         ms/step  batches/s  samples/s  200k steps   speedup
+width 512 production       93.2     10.73      2746       5.18 h     1x
+width 512 new              45.4     22.01      5635       2.52 h     2.05x
+width 1024 production     152.9      6.54      1674       8.50 h     1x
+width 1024 new             82.8     12.08      3093       4.60 h     1.85x
+(width 1024 = audioset_200k/frames1024: 10 s clips, 32 ms window, 9.77 ms hop)
+
+How the 512 number was reached (real training, ms/step):
+  93.2 production -> 89.2 model fast paths + torch 2.14 (loader-bound: 29% of
+  the step waiting on the DataLoader) -> 54.3 resampling on the GPU (loader wait
+  0.3%) -> 52.8 side-stream H2D copy -> 51.9 compiled hMLP stem -> 50.8 no
+  host sync in mask generation -> 45.4 no per-step progress-bar sync.
+
+Loader (scripts/benchmark_audioset_loader.py, standalone, 24 workers):
+per sample 1.3 ms HDF5 read, 0.6 ms int16->float, 2.6 ms 32->16 kHz resample.
+waveform-only loader 4470 samples/s; without CPU resampling 5230 samples/s; in
+training the main process takes CPU from the workers (2870 samples/s).
+`data.gpu_resample`: workers return the cropped int16 32 kHz clip, conversion and
+torchaudio resampling run on the GPU in FP32 (TF32 disabled for that conv);
+matches the CPU path to 2e-6. Only padded short clips differ: the filter tail
+past the clip end is kept instead of zeros. Memmap reads were not faster.
+
+Host syncs (found with TorchProfilerWindow(record_syncs=true), which uses
+torch.cuda.set_sync_debug_mode): `mask[idx] = True` in MaskingGenerator copied a
+CPU scalar to the GPU and synchronized every step (now index_fill_); Lightning
+converts every prog_bar tensor with .item() after each batch, so the windowed
+train/loss_step (prog_bar=True) forced a sync every step. It is now logged
+without prog_bar and shown from a host float set once per metric window.
+After both fixes the profiled window has no synchronizing call and GPU kernel
+time (42.6 ms/step) is close to the step time.
+
+Synthetic H100 benchmark (scripts/benchmark_torch_training.py, GPU-resident
+input, flash SDPA), ms/step and cold compile (+15 steps):
+                          width 512         width 1024
+  base                   44.1  352 s       82.0  510 s
+  + compiled hMLP stem   43.1  462 s       80.4  663 s   adopted
+  CUDA graphs            44.0  354 s       82.7  530 s   no gain (GPU ~96% busy)
+  per-block compile      44.5  221 s       82.6  337 s   -37% compile, +1% step
+  per-block + graphs     44.4  258 s       83.7  326 s
+  cuDNN SDPA             44.1              82.1          no gain over flash
+  memory-efficient SDPA  44.3              85.3*         flash is best on H100
+* round-1 STFT settings (20 s, 64 ms window), where flash measured 82.6 ms.
+Per-block compile (`compile_modules: [encoder.blocks, predictor.blocks, ...]`)
+needed BufferedDropPath: timm's DropPath keeps the rate as a Python float that
+Dynamo guards on, so each block recompiled and blocks past the recompile limit
+ran eagerly. The rotary tables are now built in-graph while compiling so
+compiled calls never mutate module state (required for CUDA graphs).
+
+H100 profile at width 512 (kernel time 42 ms/step): GEMMs 38.5%, fused Triton
+elementwise/norm 29.5%, hMLP stem BatchNorm 8.8%, attention 7%, AdamW 2.8%,
+spectrogram ~4%.
+
+FP8 estimate (not used for training; scripts/estimate_fp8_gemm_gain.py):
+every BF16 matmul of one training step timed on H100 in BF16 and as e4m3
+_scaled_mm. Width 512: BF16 GEMMs 18.0 ms of a 44.2 ms step; FP8 GEMMs alone
+12.2-13.3 ms -> at most ~1.15x per step. Width 1024: 35.5 of 82.6 ms; FP8
+23.2-25.4 ms -> at most ~1.17x. Quantizing both operands costs more than the
+GEMM saves when unfused (whole-step estimate 0.5x); a fused FP8 recipe would sit
+between, likely <=1.1x for ViT-B, at the cost of FP8 numerics.
+
+Single GPU, larger encoders (H100, real training, +perf=throughput, batch 256, width 512):
+  ViT-B 121M  45.4 ms/step  5635 samples/s  12 GB peak  200k steps 2.5 h
+  ViT-L 362M  88.7 ms/step  2888 samples/s  23 GB peak  200k steps 4.9 h
+  ViT-H 721M 148.5 ms/step  1724 samples/s  37 GB peak  200k steps 8.2 h
+  ViT-B width 3840 (2.89B): 256x1 out of memory; 128x2 506.9 ms/step, 75.8 GB.
+
+DDP (ViT-B 512, 2x H100, 128 per GPU), partial: production 63.2 ms/step; new
+code 45.8-51.3 ms/step, i.e. no faster than one GPU. The GPU does ~30 ms of
+work per step; the step is bound by host-side overhead (about 2.7x more kernel
+launches than single-GPU). Lightning findings: per-batch .item() of prog_bar
+metrics (fixed here via progress_bar_scalars; upstream #21232/#21233 only cover
+a disabled progress bar); DDP built on a side stream causes AccumulateGrad
+stream waits with torch >= 2.10 (fixed upstream in #21746, not released in
+2.6.6; src/utils/ddp_strategy.LowSyncDDPStrategy wraps on the current stream);
+per-step SIGTERM broadcast since 2.5.2 (#21487, open PRs #21640/#21666).
+
+Frames (RTX 4070 Ti SUPER, synthetic input, batch 256 per optimizer step):
+  width 768, 512 frames  256x1 216.9 ms/step  200k 12.0 h
+  width 768, 1000 frames 128x2 437.0 ms/step  200k 24.3 h
+  width 1024, 512 frames 128x2 354.0 ms/step  200k 19.7 h  (256x1 OOM)
+  width 1024, 1000 frames 64x4 698.8 ms/step  200k 38.8 h  (128x2 OOM)
+Hop lengths are truncated to whole samples: 19.53125 ms -> 312 samples
+(51.28 fps, 12.82 Hz tokens), 9.765625 ms -> 156 samples (102.56 fps, 25.64 Hz).
+10 ms (160 samples) with 1000 frames gives exactly 100 fps / 25 Hz tokens.
+
+Local real training (RTX 4070 Ti SUPER, src/train.py, AudioSet HDF5 loader with
+4 workers, 300 steps with the first 100 excluded, batch 256 per optimizer step):
+  production master 128x2                  324.9 ms/step   788 samples/s  18.0 h
+  new, +perf=throughput, CPU resampling    274.0 ms/step   934 samples/s  15.2 h
+  new, +perf=throughput (GPU resampling)   245.9 ms/step  1041 samples/s  13.7 h
+  same, data disk on kernel ntfs3          242.7 ms/step  1055 samples/s  13.5 h
+The data disk is NTFS. Moving it from ntfs-3g (FUSE) to the kernel ntfs3 driver
+took the standalone loader from 1076 to 3274 samples/s (int16, no resampling,
+12 workers) but barely changed training: DataLoader fetch was already 0.1-0.3%
+of the step and the SimpleProfiler puts 98% in forward/backward. Local training
+is GPU-bound. The model-only floor is ~217 ms/step (12.0 h); CUDA graphs and
+per-block compile measured 216.6-220.4 ms and did not help. The remaining
+~26 ms/step real-vs-synthetic gap is GPU time and has not been profiled yet.
+Note: ntfs3 does not read the Interix-style symlinks ntfs-3g can create (files
+starting with "IntxLNK\x01"), e.g. .venv/bin/python; recreate them as native
+symlinks after switching drivers.
+
+BEST-RQ-2.3 complex mel + delta + delta-delta (6 channels), RTX 4070 Ti SUPER
+------------------------------------------------------------------------------
+ViT-B 768, all-token prediction with the distance-weighted context loss, batch 256
+per optimizer step. Codebooks for 2.3 do not exist yet; benchmarks used a random
+stand-in with the fitted-artifact shape (3072 -> 16, 8192 centroids).
+Synthetic (scripts/benchmark_torch_training.py --experiment ..., ms/step):
+  previous code, 128x2 (256x1 out of memory)        320.7   9.6 GB peak
+  + throughput settings that already applied        293.5   9.2 GB
+  + compiled context loss, fused complex features   247.9   7.0 GB
+  same at 256x1 (now fits)                          243.2  11.4 GB
+Real training (src/train.py, AudioSet, 4 workers, 300 steps, first 100 excluded):
+  previous code, 128x2   328.1 ms/step   780 samples/s   200k steps 18.2 h
+  new, 256x1             259.2 ms/step   988 samples/s   200k steps 14.4 h  (1.27x)
+Changes:
+- Context loss: the 2.3 path ran eagerly over [B, 128, 8192] logits and synced
+  every step (torch.equal on the mask, two nonzero(), a CPU scalar copy for the
+  context weight). It now uses the boolean mask directly (dense distance
+  weights, zero on masked tokens) and compiles CE + masked/context split +
+  z-loss with compile_loss. Eager values are bit-identical to before; the
+  compiled loss is closer to an FP64 reference (loss error 1.3e-6 vs 3.5e-4).
+  TorchProfilerWindow(record_syncs) shows no synchronizing call per step.
+- fused_log_mel now also applies to complex_mel: log-polar compression and
+  deltas run as one compiled function (same values to 3e-7).
+- Deltas: torchaudio compute_deltas is a conv1d, which autocast ran in BF16
+  (0.6-0.85% relative error) while codebook fitting runs in FP32. Deltas are
+  now FP32 shifted differences in every path (equal to compute_deltas in FP64).
+- best_rq_2_3 recipes include configs/perf/throughput.yaml.
+Not changed (affects existing BEST-RQ-2.2 numerics): under BF16 autocast the
+log-mel filterbank matmul (~1e-3 relative) and the target quantizer's
+projection/centroid matmuls run in BF16, while codebooks are fitted in FP32.
+
+BEST-RQ-3 candidate, 128x8 patches, RTX 4070 Ti SUPER
+-----------------------------------------------------
+experiment=best_rq_3_candidate/patch_128x8 (64 tokens per 10 s, 13 visible at 80%
+masking; hMLP 4x8 first stage). Real training (src/train.py, AudioSet, 8 workers,
+300 steps, first 100 excluded, batch 256, logs/patch-128x8/run.sh):
+  candidate 128x4 (log_mel)   258.6 ms/step    990 samples/s  12.1 GB  200k 14.4 h
+  candidate 128x8             155.9 ms/step   1642 samples/s   7.3 GB  200k  8.7 h
+1.66x, not 2x: encoder, predictor and output-head FLOPs halve (~6.5 -> ~3.2
+GMAC per clip), but the spectrogram, target quantization, stem first stage,
+optimizer step (same parameters) and per-kernel overheads do not shrink, and
+the smaller GEMMs (256 x 13 encoder rows) run less efficiently.
+Codebook: artifacts/codebooks/audioset_best_128x512_128x8_kmeans_2m.pt (2M
+patches, 8192 codes, seed 21072023; 7727 codes used, perplexity 4851 on 2048
+clips vs 7933 / 4991 for the 128x4 codebook). train_codebook.py now resamples
+the int16 PCM that data.gpu_resample returns; before this fix, fitting from a
+recipe that includes +perf=throughput fed raw int16 to the spectrogram.
+
+Host OOM in long local runs (fixed: data.multiprocessing_context=forkserver)
+--------------------------------------------------------------------------
+Two local runs with +perf=throughput were killed by the kernel OOM killer after
+~3 h (2.2, 50 ms window) and ~30 min (3-candidate 128x8, step 8403). Cause: with
+a cold Inductor cache, max-autotune grows the trainer process to ~16 GB before
+the DataLoader workers start; the 16 forked workers (8 train + 8 persistent val)
+each map that memory and gradually make private copies of it (Python refcount /
+GC writes), until the 64 GB host runs out. With a warm cache the trainer is
+~2 GB at fork time, so short benchmarks never showed it. The throughput overlay
+now starts workers with forkserver: workers stay at 0.7-0.9 GB whatever the
+trainer size (loader test with a 6.7 GB parent: fork 6.7 GB per worker,
+forkserver 0.7-0.9 GB), batches are identical and loading speed is unchanged.
+
+Fused Muon — 2026-10-28
+-----------------------
+The Muon step looped over 81 weights (113 matrices once QKV is split) and
+launched ~2,000 small kernels per step: ~29 ms of host time, during which an
+H100 waits. Jean Zay Muon runs held ~12 steps/s against ~16 for AdamW.
+RowSplitMuon(fused=True, compile_update=True), the default, groups matrices by
+block shape: one compiled kernel for momentum + Nesterov + stacking + BF16
+cast, one batched Newton-Schulz per shape, multi-tensor weight decay and
+update. Host time 2.5 ms. Same algorithm and state dict; values match the
+per-matrix step up to BF16 rounding (error vs an FP64 Newton-Schulz 0.0107,
+per-matrix 0.0107-0.0135).
+
+Synthetic training step (scripts/benchmark_torch_training.py,
+best_rq_2_2/audioset_200k/default, batch 256), ms/step:
+                         H100 (Jean Zay)   RTX 4070 Ti SUPER (unlocked)
+  AdamW                       43.0               186.6
+  Muon, per-matrix            58.6               218.8
+  Muon, fused                 50.3               227.0
+On the H100, Muon's overhead over AdamW halves (15.6 -> 7.3 ms). The GPU-bound
+4070 gains nothing from the saved host time and pays ~8 ms of extra memory
+passes (stacking, normalization, baddbmm input copies); set
+model.optimizer.muon.fused=false there. Writing a*X + G@X as (a*I + G)@X
+removes the copies but doubles the BF16 error, so it was not used.

@@ -37,7 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_CHECKPOINT_FILE,
         help=(
             "Checkpoint run-file path used with --wandb-run "
-            f"(default: {DEFAULT_CHECKPOINT_FILE})."
+            f"(default: {DEFAULT_CHECKPOINT_FILE}, or the unique WSD final checkpoint)."
         ),
     )
     parser.add_argument("--output-dir", type=Path, default=Path("artifacts/hear"))

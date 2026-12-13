@@ -22,6 +22,7 @@ from src.hear.wandb_run import WandbDownloadProgress
 from src.hear.wandb_run import download_wandb_training_run
 from src.hear.wandb_run import normalize_wandb_checkpoint_name
 from src.hear.wandb_run import normalize_wandb_run_reference
+from src.hear.wsd_config import is_wsd_checkpoint
 
 log = logging.getLogger(__name__)
 
@@ -141,6 +142,10 @@ def export_checkpoint_artifact(
         "model": OmegaConf.to_container(config.model, resolve=True),
         "data": {"target_sample_rate": int(target_sample_rate)},
     }
+    if config.get("config_recovery") is not None:
+        selected["config_recovery"] = OmegaConf.to_container(
+            config.config_recovery, resolve=True
+        )
     return export_hear_artifact(
         checkpoint_path=checkpoint_path,
         training_config=selected,
@@ -165,6 +170,7 @@ def _find_existing_wandb_artifact(
 
     if not output_dir.is_dir():
         return None
+    wsd_artifacts = []
     for manifest_path in sorted(output_dir.glob("*/manifest.json")):
         try:
             candidate = json.loads(manifest_path.read_text())
@@ -185,9 +191,16 @@ def _find_existing_wandb_artifact(
         if checkpoint_name == DEFAULT_CHECKPOINT_FILE:
             accepted_checkpoints.add(FALLBACK_CHECKPOINT_FILE)
         if cached_checkpoint not in accepted_checkpoints:
+            if checkpoint_name == DEFAULT_CHECKPOINT_FILE and is_wsd_checkpoint(
+                str(cached_checkpoint)
+            ):
+                wsd_artifacts.append(manifest_path.parent)
             continue
         load_hear_manifest(manifest_path.parent)
         return manifest_path.parent
+    if len(wsd_artifacts) == 1:
+        load_hear_manifest(wsd_artifacts[0])
+        return wsd_artifacts[0]
     return None
 
 

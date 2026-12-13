@@ -1,4 +1,5 @@
 # ruff: noqa: E402
+import errno
 import json
 import shutil
 from io import StringIO
@@ -16,6 +17,8 @@ from src.hear.artifacts import export_hear_artifact
 from src.hear.evaluator import run_hear_evaluation
 from src.hear.evaluator import _combine_component_results
 from src.hear.evaluator import _load_persisted_results
+from src.hear.evaluator import _remove_embedding_cache
+from src.hear.evaluator import _remove_empty_cache_roots
 from src.hear.probe import ProbeConfig
 from src.hear.registry import TASKS
 from tests.test_hear_artifacts import _tiny_config
@@ -126,8 +129,9 @@ def _managed_synthetic_task(
     )
 
 
+@pytest.mark.parametrize("cleanup_fails", [False, True])
 def test_end_to_end_evaluator_writes_experiment_named_outputs(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, caplog, cleanup_fails: bool
 ) -> None:
     config, module = _tiny_config()
     checkpoint = tmp_path / "best-step-12.ckpt"
@@ -159,6 +163,15 @@ def test_end_to_end_evaluator_writes_experiment_named_outputs(
     )
     monkeypatch.setattr("src.hear.evaluator._log_wandb", lambda **kwargs: None)
     console = Console(record=True, width=110, color_system=None)
+    if cleanup_fails:
+        original_rmtree = shutil.rmtree
+
+        def fail_cache_cleanup(path, *args, **kwargs):
+            if ".deleting-" in Path(path).name:
+                raise OSError(errno.ENOTEMPTY, "Directory not empty", str(path))
+            return original_rmtree(path, *args, **kwargs)
+
+        monkeypatch.setattr("src.hear.evaluator.shutil.rmtree", fail_cache_cleanup)
 
     result_path = run_hear_evaluation(
         artifact_path=artifact,
@@ -195,6 +208,9 @@ def test_end_to_end_evaluator_writes_experiment_named_outputs(
         .exists()
     )
     assert (hear_root / "tasks" / "gunshot_triangulation").is_dir()
+    if cleanup_fails:
+        assert "Could not remove generated HEAR embeddings" in caplog.text
+        assert list((hear_root / "cache" / "embeddings").rglob(".gunshot*.deleting-*"))
     rendered = console.export_text()
     assert "Compute device : cpu (encoder + probe)" in rendered
     assert "gunshot_triangulation [cpu] probe complete" in rendered
@@ -230,6 +246,61 @@ def test_end_to_end_evaluator_writes_experiment_named_outputs(
     assert resumed_path == result_path
     assert resumed_path.is_file()
     assert not (result_path.parent / f"{result_id}__resume.json").exists()
+
+
+def test_failed_cache_deletion_cannot_leave_a_reusable_partial_cache(
+    tmp_path, monkeypatch, caplog
+):
+    cache = tmp_path / "task"
+    cache.mkdir()
+    (cache / "cache-manifest.json").write_text("{}")
+    (cache / "embeddings.f32").write_bytes(b"embeddings")
+
+    def partial_delete(path):
+        (path / "embeddings.f32").unlink()
+        raise OSError(errno.ENOTEMPTY, "Directory not empty", str(path))
+
+    monkeypatch.setattr("src.hear.evaluator.shutil.rmtree", partial_delete)
+    _remove_embedding_cache(cache)
+
+    assert not cache.exists()
+    retired = list(tmp_path.glob(".task.deleting-*"))
+    assert len(retired) == 1
+    assert (retired[0] / "cache-manifest.json").exists()
+    assert str(retired[0]) in caplog.text
+
+
+def test_cache_rename_failure_leaves_original_cache_intact(
+    tmp_path, monkeypatch, caplog
+):
+    cache = tmp_path / "task"
+    cache.mkdir()
+    (cache / "cache-manifest.json").write_text("{}")
+
+    def busy_directory(self, target):
+        raise OSError(errno.EBUSY, "Device or resource busy", str(self))
+
+    monkeypatch.setattr(Path, "rename", busy_directory)
+    _remove_embedding_cache(cache)
+
+    assert (cache / "cache-manifest.json").read_text() == "{}"
+    assert "Device or resource busy" in caplog.text
+
+
+def test_cache_root_cleanup_handles_directory_becoming_nonempty(tmp_path, monkeypatch):
+    cache_root = tmp_path / "embeddings" / "model"
+    cache_root.mkdir(parents=True)
+    original_rmdir = Path.rmdir
+
+    def concurrent_file(self):
+        if self == cache_root:
+            (self / "new-file").touch()
+        original_rmdir(self)
+
+    monkeypatch.setattr(Path, "rmdir", concurrent_file)
+    _remove_empty_cache_roots(cache_root)
+
+    assert (cache_root / "new-file").exists()
 
 
 def test_evaluator_accumulates_tasks_and_replays_cached_scores(
@@ -357,3 +428,49 @@ def test_evaluator_accumulates_tasks_and_replays_cached_scores(
     assert evaluated == ["gunshot_triangulation", "beijing_opera"]
     assert "Gunshot Triangulation" in cached_output.getvalue()
     assert not stale_cache.exists()
+
+
+def test_retained_embeddings_are_reused_with_a_fresh_results_root(
+    tmp_path, monkeypatch
+):
+    config, module = _tiny_config()
+    checkpoint = tmp_path / "model.ckpt"
+    torch.save({"state_dict": module.state_dict()}, checkpoint)
+    artifact = export_hear_artifact(
+        checkpoint_path=checkpoint,
+        training_config=config,
+        experiment_name="retained",
+        training_experiment="best_rq_2_1/default",
+        output_dir=tmp_path / "artifacts",
+        validation_seconds=0.01,
+    )
+    hear_root = tmp_path / "hear"
+    _managed_synthetic_task(hear_root, "gunshot_triangulation")
+    monkeypatch.setattr(
+        "src.hear.evaluator.evaluate_task",
+        lambda **kwargs: {
+            "test": {"test_top1_acc": 0.75},
+            "hparams": {},
+            "postprocessing": {},
+            "score_mode": "max",
+        },
+    )
+    monkeypatch.setattr("src.hear.evaluator._log_wandb", lambda **kwargs: None)
+    kwargs = dict(
+        artifact_path=artifact,
+        tasks=["gunshot_triangulation"],
+        hear_root=hear_root,
+        extraction_preset="native_one_phase",
+        grid_points=1,
+        retain_embeddings=True,
+    )
+    run_hear_evaluation(**kwargs, results_root=tmp_path / "first")
+    assert list((hear_root / "cache").rglob("cache-manifest.json"))
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("retained embeddings should avoid encoder inference")
+
+    monkeypatch.setattr(
+        "src.hear.evaluator.ArtifactEmbeddingModel.extract_one", forbidden
+    )
+    run_hear_evaluation(**kwargs, results_root=tmp_path / "second")

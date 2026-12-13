@@ -16,12 +16,18 @@ data:
 
 results_root: ${hydra:runtime.cwd}/logs
 device: ${oc.env:HEAR_DEVICE,auto}
+# Avoid nested BLAS/PyTorch thread pools competing with parallel CUDA probes.
+cpu_threads: 1
 
 extraction:
   preset: overlap50_two_phase
   # 0 selects up to eight CPUs from the current process affinity.
   workers: ${oc.env:HEAR_EXTRACTION_WORKERS,0}
   prefetch_factor: 2
+  async_write: true
+  retain_embeddings: false
+  # Retain the encoder only if the configured probe workspace also fits.
+  keep_encoder_on_device: true
 
 probe:
   grid_points: 8
@@ -33,6 +39,12 @@ probe:
   # 0 uses half of currently available RAM as the safety limit.
   max_ram_cache_gb: 0
   pin_memory: true
+  gpu_cache: true
+  # 0 uses free VRAM after reserving concurrent probe workspace.
+  max_gpu_cache_gb: 0
+  resume: true
+
+progress_interval_seconds: 0.2
 
 wandb:
   project: HEAR

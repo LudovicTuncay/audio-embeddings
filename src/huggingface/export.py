@@ -100,7 +100,7 @@ def _conv_layers(value: Any) -> list[list[int]]:
 def config_from_training(
     training_config: Mapping[str, Any],
     *,
-    extraction_preset: str = "overlap50_two_phase",
+    extraction_preset: str = "native_one_phase",
 ) -> AudioEmbeddingConfig:
     """Select architecture data only; never publish training paths or credentials."""
     if OmegaConf.is_config(training_config):
@@ -260,7 +260,7 @@ def export_huggingface_model(
     state_dict: Mapping[str, torch.Tensor],
     output_dir: Path,
     model_name: str = "Audio embeddings",
-    extraction_preset: str = "overlap50_two_phase",
+    extraction_preset: str = "native_one_phase",
     mock: bool = False,
     source: dict[str, Any] | None = None,
 ) -> Path:
@@ -279,6 +279,8 @@ def export_huggingface_model(
             )
         normalized[clean_key] = value
     _load_inference_weights(model.adapter, normalized)
+    if getattr(model.adapter, "whitening", None):
+        config.has_whitening = True
     processor = AudioEmbeddingFeatureExtractor(sampling_rate=config.sampling_rate)
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     temporary = Path(tempfile.mkdtemp(prefix="hf_export_", dir=output_dir.parent))
@@ -355,7 +357,7 @@ def export_huggingface_checkpoint(
     training_config: Mapping[str, Any],
     output_dir: Path,
     model_name: str = "Audio embeddings",
-    extraction_preset: str = "overlap50_two_phase",
+    extraction_preset: str = "native_one_phase",
     expected_step: int | None = None,
     source: dict[str, Any] | None = None,
 ) -> Path:

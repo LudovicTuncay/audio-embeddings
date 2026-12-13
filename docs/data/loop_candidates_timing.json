@@ -1,0 +1,120 @@
+{
+  "date": "2026-11-07",
+  "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER",
+  "torch": "2.14.1+cu130",
+  "cuda": "13.0",
+  "microbatch": 64,
+  "accumulate": 4,
+  "effective_batch": 256,
+  "precision": "bf16-mixed",
+  "compile": true,
+  "compile_loss": true,
+  "warmup_steps": 15,
+  "steps_per_repeat": 20,
+  "repeats": 3,
+  "scope": "Synthetic GPU-resident 512-frame waveform; forward + backward + configured fused Muon/AdamW. Excludes loader, validation, checkpointing and Lightning overhead. Warmup/compilation reported separately.",
+  "h100_anchor": {
+    "run_url": "https://forge.coreweave.com/wandb/tuncay-ludovic/audio%20embeddings/runs/3lw9e6pi",
+    "runtime_seconds": 18465,
+    "steps": 200000,
+    "batch_size": 256,
+    "gpus": 1,
+    "note": "Historical ordinary-CE Muon 2e-4 run; new H100 times are FLOP-scaled estimates, not measurements."
+  },
+  "experiments": [
+    {
+      "experiment": "best_rq_2_3/candidates/loops/baseline",
+      "step_seconds": [
+        0.26620361674577,
+        0.2677019444992766,
+        0.26778706815093756
+      ],
+      "median_step_seconds": 0.2677019444992766,
+      "warmup_seconds": 208.9019294390455,
+      "peak_allocated_bytes": 4707981312,
+      "local_200k_hours": 14.87233024995981,
+      "local_matched_hours": 14.87233024995981,
+      "h100_200k_hours_estimate": 5.129166666666666,
+      "h100_matched_hours_estimate": 5.129166666666666,
+      "matched_steps": 200000,
+      "measured_final_losses": [
+        3.6074109077453613,
+        3.398320198059082,
+        3.022480010986328
+      ]
+    },
+    {
+      "experiment": "best_rq_2_3/candidates/loops/plain",
+      "step_seconds": [
+        0.32285980409942566,
+        0.3227153843501583,
+        0.3230898899026215
+      ],
+      "median_step_seconds": 0.32285980409942566,
+      "warmup_seconds": 68.13887287199032,
+      "peak_allocated_bytes": 5429534208,
+      "local_200k_hours": 17.936655783301426,
+      "local_matched_hours": 13.45249183747607,
+      "h100_200k_hours_estimate": 6.763143049076221,
+      "h100_matched_hours_estimate": 5.072357286807166,
+      "matched_steps": 150000,
+      "measured_final_losses": [
+        3.6098859310150146,
+        3.42539119720459,
+        3.1160292625427246
+      ],
+      "paired_executed_steps": 215000,
+      "local_paired_hours": 19.281904967049034,
+      "h100_paired_hours_estimate": 7.270378777756938
+    },
+    {
+      "experiment": "best_rq_2_3/candidates/loops/additive",
+      "step_seconds": [
+        0.3207795217516832,
+        0.3214843237015884,
+        0.3213344039511867
+      ],
+      "median_step_seconds": 0.3213344039511867,
+      "warmup_seconds": 68.88134658010677,
+      "peak_allocated_bytes": 5451037696,
+      "local_200k_hours": 17.851911330621483,
+      "local_matched_hours": 13.388933497966113,
+      "h100_200k_hours_estimate": 6.774415900870063,
+      "h100_matched_hours_estimate": 5.080811925652547,
+      "matched_steps": 150000,
+      "measured_final_losses": [
+        3.6044883728027344,
+        3.3885011672973633,
+        3.0263943672180176
+      ],
+      "paired_executed_steps": 215000,
+      "local_paired_hours": 19.190804680418093,
+      "h100_paired_hours_estimate": 7.2824970934353175
+    },
+    {
+      "experiment": "best_rq_2_3/candidates/loops/gated",
+      "step_seconds": [
+        0.32390526874805803,
+        0.32441775270272044,
+        0.3245342523499858
+      ],
+      "median_step_seconds": 0.32441775270272044,
+      "warmup_seconds": 70.35150660900399,
+      "peak_allocated_bytes": 5458574336,
+      "local_200k_hours": 18.023208483484467,
+      "local_matched_hours": 13.517406362613352,
+      "h100_200k_hours_estimate": 6.785688752663905,
+      "h100_matched_hours_estimate": 5.08926656449793,
+      "matched_steps": 150000,
+      "measured_final_losses": [
+        3.6075425148010254,
+        3.4090793132781982,
+        3.0784080028533936
+      ],
+      "paired_executed_steps": 215000,
+      "local_paired_hours": 19.374949119745807,
+      "h100_paired_hours_estimate": 7.294615409113697
+    }
+  ],
+  "schedule_note": "Recipes now use WSD. Original short benchmarks used a constant optimizer LR (no scheduler); per-step timings are reused as estimates, not remeasured WSD runs."
+}

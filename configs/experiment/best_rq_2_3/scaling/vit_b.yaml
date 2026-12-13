@@ -1,0 +1,33 @@
+# @package _global_
+defaults:
+  - /experiment/best_rq_2_3/candidates/e_means/default
+  - /data@scaling_data: audioset_yt1b
+  - _self_
+
+# Replace AudioSet-only loader options inherited from perf/throughput.
+data: ${scaling_data}
+scaling_data:
+  weights: [0.2, 0.8]
+  persistent_workers: true
+
+run_name_prefix: best-rq-2-3-scaling-vit-b-muon-emeans8k-wsd
+experiment_batch_size: 256
+experiment_num_workers: 16
+test: false
+trainer:
+  devices: 1
+  strategy: auto
+  max_steps: 2000000
+  accumulate_grad_batches: 1
+  val_check_interval: 10000
+  check_val_every_n_epoch: null
+model:
+  lr_scheduler:
+    type: warmup_stable_decay
+    warmup_steps: 10000
+    decay_start_step: 1800000
+callbacks:
+  model_checkpoint:
+    every_n_train_steps: 5000
+    every_n_epochs: 0
+    save_on_train_epoch_end: false

@@ -97,6 +97,10 @@ rsync -a --delete --exclude '.git' "$SANITIZED_WT"/ "$PUBLIC_WT"/
 (
   cd "$PUBLIC_WT"
   git add -A
+  # The ignored artifacts tree also contains versioned training codebooks.
+  while IFS= read -r -d '' codebook; do
+    [[ ! -f "$codebook" ]] || git add -f -- "$codebook"
+  done < <(git -C "$SANITIZED_WT" ls-files -z -- 'artifacts/codebooks/*.pt')
   git diff --cached --quiet && die "No public changes to publish for $VERSION"
   git commit -m "release(public): $VERSION" >/dev/null
 )

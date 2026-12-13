@@ -1,0 +1,27 @@
+# @package _global_
+
+# Twice the time resolution: window and hop are halved (as in the earlier
+# time_resolution/4x recipes), giving 1024 frames and 256 patches per 10 s clip.
+defaults:
+  - /experiment/best_rq_2_2/audioset_200k/default
+  - _self_
+
+tags: ["audioset", "best-rq-2.2", "hmlp", "mask-0.8", "bf16", "cosine", "200k", "frames-1024", "cluster GPU"]
+
+model:
+  quantizer:
+    # The 128x512 codebook was fitted on 64 ms / 19.5 ms frames. Fit this one with
+    # scripts/train_codebook.py using this experiment before training.
+    artifact_path: ${oc.env:BEST_RQ22_FRAMES1024_KMEANS_ARTIFACT,${paths.root_dir}/artifacts/codebooks/audioset_best_128x1024_128x4_kmeans_2m.pt}
+  net:
+    spectrogram:
+      win_length_ms: 32
+      hop_length_ms: 9.765625
+    patch_embed:
+      img_size: [128, 1024]
+    masking:
+      input_size: [128, 1024]
+    encoder:
+      num_patches: 256
+    predictor:
+      num_patches: 256

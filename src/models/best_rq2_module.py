@@ -1,3 +1,4 @@
+from collections.abc import Callable
 import functools
 import inspect
 import math
@@ -41,9 +42,31 @@ from src.models.components.spectrogram import Spectrogram
 from src.models.components.vit import ViT
 from src.models.components.vit import vit_config_with_patch_geometry
 from src.models.compile_utils import compile_named_modules_for_fit
+from src.utils.optimizers import align_adamw_state_layout
 from src.utils.lr_schedulers import LinearWarmupCosineDecay
 from src.utils.lr_schedulers import LinearWarmupStable
 from src.utils.lr_schedulers import LinearWarmupStableCosineDecay
+
+
+def _hard_classification_loss(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    criterion: nn.Module,
+    vocab_size: int,
+    z_loss_weight: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    ce_loss = criterion(logits.reshape(-1, vocab_size), targets.reshape(-1))
+    z_loss = logits.logsumexp(dim=-1).square().mean()
+    return ce_loss + z_loss_weight * z_loss, ce_loss, z_loss
+
+
+@functools.lru_cache(maxsize=1)
+def _compiled_hard_classification_loss() -> Callable[
+    ..., tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+]:
+    # Keep the compiled function off the model: checkpoints/deepcopy stay eager
+    # and never retain a closure bound to another LightningModule instance.
+    return torch.compile(_hard_classification_loss, dynamic=False)
 
 
 class BestRQ2Module(L.LightningModule):
@@ -67,7 +90,9 @@ class BestRQ2Module(L.LightningModule):
         criterion (torch.nn.Module): Loss function (defaults to CrossEntropyLoss).
         ema (Optional[Dict[str, Any]]): Optional EMA callback config block.
         compile_modules (Optional[list[str]]): Child modules to compile; None selects
-            the historical full set when compile is enabled.
+            the historical full set when compile is enabled. Dotted paths select
+            submodules; a ModuleList such as `encoder.blocks` compiles per block.
+        compile_loss (bool): Compile flat hard-target CE and z-loss during training.
     """
 
     def __init__(
@@ -88,6 +113,9 @@ class BestRQ2Module(L.LightningModule):
         rvq: Optional[Dict[str, Any]] = None,
         compile_modules: Optional[list[str]] = None,
         target_loss: Optional[Dict[str, Any]] = None,
+        compile_options: Optional[Dict[str, Any]] = None,
+        train_metric_interval: int = 0,
+        compile_loss: bool = False,
     ):
         super().__init__()
         self.save_hyperparameters(
@@ -105,6 +133,15 @@ class BestRQ2Module(L.LightningModule):
         self.rvq_config = dict(rvq or {})
         self.rvq_enabled = bool(self.rvq_config.get("enabled", False))
         self._compiled_for_fit = False
+        if train_metric_interval < 0:
+            raise ValueError("train_metric_interval must be >= 0")
+        self.train_metric_interval = train_metric_interval
+        self._train_metric_sums: dict[str, torch.Tensor] = {}
+        self._train_metric_counts: dict[str, int] = {}
+        self._last_train_metric_step = 0
+        # Host floats for the progress bar. Lightning converts every prog_bar
+        # tensor to a number after each batch, which would sync every step.
+        self.progress_bar_scalars: dict[str, float] = {}
 
         # Optimizer partial
         self.optimizer_config = optimizer
@@ -237,8 +274,9 @@ class BestRQ2Module(L.LightningModule):
             module_names.append("rq_proj")
         selected_modules = self.hparams.compile_modules
         if selected_modules is not None:
+            # Dotted paths select submodules, e.g. `encoder.blocks` per block.
             if isinstance(selected_modules, str) or any(
-                name not in module_names for name in selected_modules
+                name.split(".", 1)[0] not in module_names for name in selected_modules
             ):
                 raise ValueError(
                     f"compile_modules must be a list drawn from {module_names}, "
@@ -356,11 +394,21 @@ class BestRQ2Module(L.LightningModule):
         logits: torch.Tensor,
         targets: QuantizerTargets,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        ce_loss = self._cross_entropy_for_targets(
-            logits, targets, vocab_size=self.vocab_size
-        )
-        z_loss = logits.logsumexp(dim=-1).square().mean()
-        loss = ce_loss + self.z_loss_weight * z_loss
+        if (
+            self.hparams.compile_loss
+            and self.training
+            and torch.is_grad_enabled()
+            and isinstance(targets, torch.Tensor)
+        ):
+            loss, ce_loss, z_loss = _compiled_hard_classification_loss()(
+                logits, targets, self.criterion, self.vocab_size, self.z_loss_weight
+            )
+        else:
+            ce_loss = self._cross_entropy_for_targets(
+                logits, targets, vocab_size=self.vocab_size
+            )
+            z_loss = logits.logsumexp(dim=-1).square().mean()
+            loss = ce_loss + self.z_loss_weight * z_loss
         self._last_loss_terms = {
             "ce_loss": ce_loss.detach(),
             "z_loss": z_loss.detach(),
@@ -441,27 +489,94 @@ class BestRQ2Module(L.LightningModule):
             for name, value in self._last_loss_terms.items():
                 if not name.startswith("rvq_loss_stage_"):
                     continue
-                self.log(
-                    f"{stage}/{name}",
+                self._log_stage_metric(
+                    name,
                     value,
-                    on_step=stage == "train",
-                    on_epoch=True,
-                    prog_bar=False,
+                    stage=stage,
                     batch_size=batch_size,
-                    sync_dist=True,
                 )
             return
 
         for name, value in self._last_loss_terms.items():
-            self.log(
-                f"{stage}/{name}",
+            self._log_stage_metric(
+                name,
                 value,
-                on_step=stage == "train",
-                on_epoch=True,
-                prog_bar=False,
+                stage=stage,
                 batch_size=batch_size,
-                sync_dist=True,
             )
+
+    def _log_stage_metric(
+        self,
+        name: str,
+        value: torch.Tensor,
+        *,
+        stage: str,
+        batch_size: int,
+        prog_bar: bool = False,
+    ) -> None:
+        windowed = stage == "train" and self.train_metric_interval > 0
+        self.log(
+            f"{stage}/{name}" + ("_epoch" if windowed else ""),
+            value,
+            on_step=stage == "train" and not windowed,
+            on_epoch=True,
+            prog_bar=prog_bar and not windowed,
+            batch_size=batch_size,
+            sync_dist=True,
+        )
+        if windowed:
+            weighted = value.detach().float() * batch_size
+            if name in self._train_metric_sums:
+                self._train_metric_sums[name].add_(weighted)
+            else:
+                self._train_metric_sums[name] = weighted.clone()
+                self._train_metric_counts[name] = 0
+            self._train_metric_counts[name] += batch_size
+
+    def on_train_start(self) -> None:
+        self._train_metric_sums.clear()
+        self._train_metric_counts.clear()
+        self._last_train_metric_step = self.global_step
+
+    def on_train_batch_end(self, outputs: Any, batch: Any, batch_idx: int) -> None:
+        if not self._train_metric_sums:
+            return
+        step = self.global_step
+        final_batch = (
+            self.trainer.is_last_batch
+            or self.trainer.should_stop
+            or (self.trainer.max_steps >= 0 and step >= self.trainer.max_steps)
+        )
+        if (
+            step - self._last_train_metric_step < self.train_metric_interval
+            and not final_batch
+        ):
+            return
+
+        # One collective for all detached numerators and sample counts. Weight by
+        # examples, including partial batches and gradient-accumulation batches.
+        names = sorted(self._train_metric_sums)
+        sums = torch.stack([self._train_metric_sums[name] for name in names])
+        counts = sums.new_tensor([self._train_metric_counts[name] for name in names])
+        totals = self.trainer.strategy.reduce(
+            torch.cat([sums, counts]), reduce_op="sum"
+        )
+        means = totals[: len(names)] / totals[len(names) :]
+        for name, mean in zip(names, means, strict=True):
+            self.log(
+                f"train/{name}_step",
+                mean,
+                on_step=True,
+                on_epoch=False,
+                prog_bar=False,
+                sync_dist=False,
+            )
+            if name == "loss":
+                # One host sync per metric window instead of one per step.
+                self.progress_bar_scalars["train/loss_step"] = float(mean)
+        self._train_metric_sums.clear()
+        self._train_metric_counts.clear()
+        self._last_train_metric_step = step
 
     @staticmethod
     def _usage_stats(targets: torch.Tensor, vocab_size: int) -> dict[str, torch.Tensor]:
@@ -573,13 +688,11 @@ class BestRQ2Module(L.LightningModule):
 
     def _log_target_metrics(self, stage: str, batch_size: int) -> None:
         for name, value in self._target_metrics.items():
-            self.log(
-                f"{stage}/{name}",
+            self._log_stage_metric(
+                name,
                 value,
-                on_step=stage == "train",
-                on_epoch=True,
+                stage=stage,
                 batch_size=batch_size,
-                sync_dist=True,
             )
 
     def _make_targets(
@@ -755,14 +868,12 @@ class BestRQ2Module(L.LightningModule):
         loss = self.profile_train_loss(waveform)
         bsz = waveform.shape[0]
 
-        self.log(
-            "train/loss",
+        self._log_stage_metric(
+            "loss",
             loss,
-            on_step=True,
-            on_epoch=True,
+            stage="train",
             prog_bar=True,
             batch_size=bsz,
-            sync_dist=True,
         )
         self._log_optional_loss_terms(stage="train", batch_size=bsz)
         self._log_target_metrics("train", bsz)
@@ -850,6 +961,8 @@ class BestRQ2Module(L.LightningModule):
             optimizer = self.optimizer_config(module=self)
         else:
             optimizer = self.optimizer_config(params=self.parameters())
+        if isinstance(optimizer, torch.optim.AdamW):
+            optimizer.register_load_state_dict_post_hook(align_adamw_state_layout)
 
         if self.trainer.max_steps and self.trainer.max_steps > 0:
             total_steps = self.trainer.max_steps

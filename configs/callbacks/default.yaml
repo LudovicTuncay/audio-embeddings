@@ -27,8 +27,8 @@ safetensors:
 model_summary:
   max_depth: 1
 
-device_stats:
-  _target_: lightning.pytorch.callbacks.DeviceStatsMonitor
+# Opt in to DeviceStatsMonitor when diagnosing resource usage.
+device_stats: null
 
 throughput:
   _target_: src.callbacks.throughput_callback.ThroughputCallback

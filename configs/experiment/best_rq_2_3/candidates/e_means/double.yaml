@@ -1,0 +1,8 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_3/candidates/e_means/default
+  - _self_
+
+model:
+  vocab_size: 16384

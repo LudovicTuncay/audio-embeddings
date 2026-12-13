@@ -77,9 +77,15 @@ def main():
         default="20:00:00",
         help=(
             "Slurm allocation limit (HH:MM:SS; default: 20:00:00). "
-            "Lightning receives this duration minus a 10-minute shutdown buffer. "
+            "Lightning receives this duration minus --buffer-minutes. "
             "For resumed jobs, saved elapsed training time is added to that limit."
         ),
+    )
+    parser.add_argument(
+        "--buffer-minutes",
+        type=int,
+        default=10,
+        help="Time reserved for startup and shutdown (default: 10 minutes).",
     )
     parser.add_argument(
         "--suffix",
@@ -129,7 +135,9 @@ def main():
 
     checkpoint_path = get_override_value(unknown, "ckpt_path")
     try:
-        qos, max_time_str = resolve_qos_and_max_time(args.time)
+        qos, max_time_str = resolve_qos_and_max_time(
+            args.time, buffer_minutes=args.buffer_minutes
+        )
     except Exception as e:
         raise ValueError(f"Invalid --time value '{args.time}': {e}") from e
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from collections import ChainMap
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -84,6 +85,102 @@ def compute_scene_scores(
     return result
 
 
+@dataclass(frozen=True)
+class EventLayout:
+    """Stable per-file ordering, built once for an evaluation split."""
+
+    files: tuple[tuple[str, np.ndarray, np.ndarray], ...]
+    count: int
+
+    @classmethod
+    def build(cls, filenames: Sequence[str], timestamps_ms: Any) -> EventLayout:
+        if len(filenames) != len(timestamps_ms):
+            raise ValueError(
+                "Event predictions require aligned filename/timestamp metadata"
+            )
+        grouped: dict[str, list[int]] = {}
+        for index, filename in enumerate(filenames):
+            grouped.setdefault(str(filename).split("/")[-1], []).append(index)
+        timestamps = np.asarray(timestamps_ms, dtype=np.float64)
+        files = []
+        for filename, indices in grouped.items():
+            rows = np.asarray(indices)
+            rows = rows[np.argsort(timestamps[rows], kind="stable")]
+            files.append((filename, rows, timestamps[rows]))
+        return cls(tuple(files), len(filenames))
+
+
+class EventPostprocessor:
+    """Reuse filtering and detected segments across one prediction grid."""
+
+    def __init__(
+        self,
+        predictions: np.ndarray,
+        layout: EventLayout,
+        idx_to_label: Mapping[int, str],
+    ) -> None:
+        if len(predictions) != layout.count:
+            raise ValueError(
+                "Event predictions require aligned filename/timestamp metadata"
+            )
+        self.predictions = predictions
+        self.layout = layout
+        self.idx_to_label = idx_to_label
+        self.filtered: dict[float, list[np.ndarray]] = {}
+        self.segments: dict[tuple[float, float], dict[str, list[dict[str, Any]]]] = {}
+
+    def events(
+        self,
+        *,
+        threshold: float = 0.5,
+        median_filter_ms: float = 250.0,
+        min_duration: float = 125.0,
+    ) -> dict[str, list[dict[str, Any]]]:
+        key = (median_filter_ms, threshold)
+        if median_filter_ms not in self.filtered:
+            filtered = []
+            for _, rows, timestamps in self.layout.files:
+                values = self.predictions[rows]
+                if median_filter_ms and len(timestamps) > 1:
+                    delta = float(np.mean(np.diff(timestamps)))
+                    width = round(median_filter_ms / delta) if delta > 0 else 0
+                    if width:
+                        values = median_filter(values, size=(width, 1))
+                filtered.append(values)
+            self.filtered[median_filter_ms] = filtered
+        if key not in self.segments:
+            result = {}
+            for (filename, _, timestamps), values in zip(
+                self.layout.files, self.filtered[median_filter_ms], strict=True
+            ):
+                active = values > threshold
+                events = []
+                for label_index in range(active.shape[1]):
+                    indices = np.flatnonzero(active[:, label_index])
+                    if indices.size == 0:
+                        continue
+                    boundaries = np.flatnonzero(np.diff(indices) > 1) + 1
+                    for group in np.split(indices, boundaries):
+                        events.append(
+                            {
+                                "label": self.idx_to_label[label_index],
+                                "start": float(timestamps[group[0]]),
+                                "end": float(timestamps[group[-1]]),
+                            }
+                        )
+                events.sort(key=lambda event: float(event["start"]))
+                result[filename] = events
+            self.segments[key] = result
+        return {
+            filename: [
+                event
+                for event in events
+                if event["end"] - event["start"] >= min_duration
+            ]
+            for filename, events in self.segments[key].items()
+        }
+
+
 def predictions_to_events(
     predictions: np.ndarray,
     filenames: Sequence[str],
@@ -93,50 +190,23 @@ def predictions_to_events(
     threshold: float = 0.5,
     median_filter_ms: float = 250.0,
     min_duration: float = 125.0,
-) -> dict[str, list[dict[str, float | str]]]:
-    if len(predictions) != len(filenames) or len(predictions) != len(timestamps_ms):
-        raise ValueError(
-            "Event predictions require aligned filename/timestamp metadata"
-        )
-    grouped: dict[str, list[tuple[float, np.ndarray]]] = {}
-    for prediction, filename, timestamp in zip(
-        predictions, filenames, timestamps_ms, strict=True
-    ):
-        grouped.setdefault(str(filename).split("/")[-1], []).append(
-            (float(timestamp), prediction)
-        )
+) -> dict[str, list[dict[str, Any]]]:
+    return EventPostprocessor(
+        predictions, EventLayout.build(filenames, timestamps_ms), idx_to_label
+    ).events(
+        threshold=threshold,
+        median_filter_ms=median_filter_ms,
+        min_duration=min_duration,
+    )
 
-    result: dict[str, list[dict[str, float | str]]] = {}
-    for filename, timestamp_predictions in grouped.items():
-        timestamp_predictions.sort(key=lambda item: item[0])
-        timestamps = np.asarray([item[0] for item in timestamp_predictions])
-        values = np.stack([item[1] for item in timestamp_predictions])
-        if median_filter_ms and len(timestamps) > 1:
-            delta = float(np.mean(np.diff(timestamps)))
-            width = round(median_filter_ms / delta) if delta > 0 else 0
-            if width:
-                values = median_filter(values, size=(width, 1))
-        active = values > threshold
-        events: list[dict[str, float | str]] = []
-        for label_index in range(active.shape[1]):
-            indices = np.flatnonzero(active[:, label_index])
-            if indices.size == 0:
-                continue
-            boundaries = np.flatnonzero(np.diff(indices) > 1) + 1
-            for group in np.split(indices, boundaries):
-                start = float(timestamps[group[0]])
-                end = float(timestamps[group[-1]])
-                if end - start >= min_duration:
-                    events.append(
-                        {
-                            "label": idx_to_label[label_index],
-                            "start": start,
-                            "end": end,
-                        }
-                    )
-        events.sort(key=lambda event: float(event["start"]))
-        result[filename] = events
-    return result
+
+def prepare_event_references(
+    targets: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> dict[str, Any]:
+    return {
+        filename: _event_container({filename: events})
+        for filename, events in targets.items()
+    }
 
 
 def _event_container(
@@ -163,11 +233,16 @@ def compute_event_scores(
     predictions: Mapping[str, Sequence[Mapping[str, Any]]],
     targets: Mapping[str, Sequence[Mapping[str, Any]]],
     label_to_idx: Mapping[str, int],
+    *,
+    references: Mapping[str, Any] | None = None,
 ) -> dict[str, float]:
     import sed_eval
 
-    reference = _event_container(targets)
-    estimated = _event_container(predictions)
+    references = prepare_event_references(targets) if references is None else references
+    estimated = {
+        filename: _event_container({filename: predictions.get(filename, [])})
+        for filename in targets
+    }
     result: dict[str, float] = {}
     for metric_name in metric_names:
         if metric_name not in EVENT_METRICS:
@@ -184,8 +259,8 @@ def compute_event_scores(
         )
         for filename in targets:
             scorer.evaluate(
-                reference_event_list=reference.filter(filename=filename),
-                estimated_event_list=estimated.filter(filename=filename),
+                reference_event_list=references[filename],
+                estimated_event_list=estimated[filename],
             )
         nested = scorer.results_overall_metrics()
         flattened = dict(ChainMap(*nested.values()))

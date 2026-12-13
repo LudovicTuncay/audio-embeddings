@@ -24,7 +24,7 @@ def export_wandb_huggingface_model(
     output_dir: Path,
     checkpoint_name: str = DEFAULT_CHECKPOINT_FILE,
     model_name: str | None = None,
-    extraction_preset: str = "overlap50_two_phase",
+    extraction_preset: str = "native_one_phase",
     expected_step: int | None = None,
     api: Any | None = None,
     progress_callback: Callable[[WandbDownloadProgress], None] | None = None,

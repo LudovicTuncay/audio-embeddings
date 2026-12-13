@@ -1,0 +1,14 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_3/candidates/loops/baseline
+  - _self_
+
+tags: [audioset, best-rq-2.3-candidate, loops, additive, fixed-steps, muon, lr2e-4, wsd, corrected-ce]
+run_name_prefix: best-rq-2-3-candidate-loop-additive-muon-wsd
+
+model:
+  net:
+    encoder:
+      num_passes: 2
+      feedback: additive

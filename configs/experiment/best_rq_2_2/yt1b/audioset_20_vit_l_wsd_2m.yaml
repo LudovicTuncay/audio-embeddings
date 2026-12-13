@@ -1,0 +1,45 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_2/yt1b/audioset_50
+  - _self_
+
+tags:
+  [yt1b, audioset, mixture, best-rq-2.2, hmlp, vit-l, bf16, warmup-stable-decay, multi-target, 2m]
+run_name_prefix: best-rq-2-2-hmlp-vit-l-wsd-multitarget-yt1b-80pct-audioset-20pct
+
+# Per GPU: 64 examples and 24 loader workers. Four ranks give global batch 256.
+experiment_batch_size: 64
+experiment_num_workers: 24
+
+data:
+  # Per-sample probabilities; this does not select a fixed 20% AudioSet subset.
+  weights: [0.2, 0.8]
+
+trainer:
+  devices: 4
+  num_nodes: 1
+  strategy: ddp
+  sync_batchnorm: true
+  precision: bf16-mixed
+  accumulate_grad_batches: 1
+  max_steps: 2000000
+
+model:
+  final_lr_ratio: 0.001
+  lr_scheduler:
+    type: warmup_stable_decay
+    warmup_steps: 10000
+    target_steps: [100000, 200000, 300000, 500000, 1000000, 2000000]
+    # Each target gets its own final 10% cooldown from the shared stable run.
+    cooldown_steps: 0.1
+    stable_checkpoint_top_k: 1
+    stable_checkpoint_monitor: null
+    stable_checkpoint_mode: min
+  net:
+    patch_embed:
+      embed_dim: 1024
+    encoder:
+      embed_dim: 1024
+      depth: 24
+      num_heads: 16

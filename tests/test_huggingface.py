@@ -55,19 +55,22 @@ def small_thread_pool():
         "best-rq-3",
     ],
 )
-def test_public_export_matches_native_and_hear(variant, tmp_path):
+@pytest.mark.parametrize("preset", [None, "overlap50_one_phase", "overlap50_two_phase"])
+def test_public_export_matches_native_and_hear(variant, tmp_path, preset):
     config, native = create_mock_model(variant)
     output = export_huggingface_model(
         training_config=config,
         state_dict=native.state_dict(),
         output_dir=tmp_path / variant,
-        extraction_preset="native_one_phase",
+        **({"extraction_preset": preset} if preset is not None else {}),
         mock=True,
     )
     processor = AutoFeatureExtractor.from_pretrained(output, trust_remote_code=True)
     model, info = AutoModel.from_pretrained(
         output, trust_remote_code=True, output_loading_info=True
     )
+    expected_preset = preset or "native_one_phase"
+    assert model.config.extraction_preset == expected_preset
     assert not info["missing_keys"]
     assert not info["unexpected_keys"]
     assert model.config.encoder_kwargs["embed_dim"] == model.config.hidden_size == 32
@@ -89,8 +92,9 @@ def test_public_export_matches_native_and_hear(variant, tmp_path):
         )
     )
     expected = native_tokens.reshape(frequency, -1, 32).mean(dim=0)
-    torch.testing.assert_close(actual.last_hidden_state[0], expected)
-    torch.testing.assert_close(actual.pooler_output[0], expected.mean(dim=0))
+    if expected_preset != "overlap50_two_phase":
+        torch.testing.assert_close(actual.last_hidden_state[0], expected)
+        torch.testing.assert_close(actual.pooler_output[0], expected.mean(dim=0))
 
     # Long, unequal clips exercise context windows and removal of padded audio
     # before STFT/normalization, rather than masking after contamination.
@@ -101,7 +105,7 @@ def test_public_export_matches_native_and_hear(variant, tmp_path):
     with torch.inference_mode():
         batch = model(**processor(clips, sampling_rate=16000))
         for index, clip in enumerate(clips):
-            reference = adapter.extract(clip, preset_name="native_one_phase")
+            reference = adapter.extract(clip, preset_name=expected_preset)
             length = reference.timestamp_embeddings.shape[0]
             torch.testing.assert_close(
                 batch.last_hidden_state[index, :length], reference.timestamp_embeddings

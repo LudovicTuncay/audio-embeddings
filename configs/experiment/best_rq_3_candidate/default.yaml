@@ -1,0 +1,36 @@
+# @package _global_
+
+# BEST-RQ-3 candidate: the BEST-RQ-2.2 AudioSet 200k recipe (ViT-B, batch 256, BF16,
+# 80% masking) with configurable input channels and per-channel-group targets.
+#
+# Input channels, in order (model.net.spectrogram.channels): log_mel,
+# complex_mel (real + imaginary), complex_mel_magnitude, complex_mel_phase, each
+# optionally suffixed with _delta or _delta2. patch_embed.in_chans: null derives
+# the stem width from them.
+#
+# Targets (model.targets): null = one quantizer over every input channel, as in
+# BEST-RQ-2.2. Otherwise a list of groups, each with its own quantizer and output
+# head on the shared encoder/predictor (see BestRQ3CandidateModule). Fit a group's
+# codebook with:
+#   python scripts/train_codebook.py experiment=<this recipe> \
+#     +codebook_train.target=<group name> +codebook_train.output_path=<artifact>
+defaults:
+  - /experiment/best_rq_2_2/audioset_200k/default
+  - _self_
+
+tags: ["audioset", "best-rq-3-candidate", "hmlp", "mask-0.8", "bf16", "cosine", "200k", "cluster GPU"]
+run_name_prefix: best-rq-3-candidate
+
+model:
+  _target_: src.models.best_rq3_candidate_module.BestRQ3CandidateModule
+  targets: null
+  # LeJEPA SIGReg on the encoder embeddings (see BestRQ3CandidateModule); off.
+  sigreg: null
+  net:
+    spectrogram:
+      channels: [log_mel]
+    patch_embed:
+      in_chans: null
+    encoder:
+      # Learnable register tokens; removed from the encoder output.
+      num_registers: 0

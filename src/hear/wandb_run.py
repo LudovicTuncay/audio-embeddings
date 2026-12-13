@@ -8,6 +8,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from src.callbacks.safetensors_callback import convert_checkpoint_to_safetensors
+from src.hear.wsd_config import is_wsd_checkpoint, recover_wsd_run_config
 
 
 HYDRA_RUN_FILES = (".hydra/config.yaml", ".hydra/overrides.yaml")
@@ -88,7 +89,11 @@ def download_wandb_training_run(
     checkpoint_name = normalize_wandb_checkpoint_name(checkpoint_name)
     requested_names = [*HYDRA_RUN_FILES, checkpoint_name]
     run = api.run(run_path)
-    files = {file.name: file for file in run.files(names=requested_names)}
+    files = {
+        file.name: file
+        for file in run.files(names=requested_names)
+        if getattr(file, "size", None) != 0
+    }
     source_checkpoint_name = checkpoint_name
     checkpoint_file = files.get(checkpoint_name)
     checkpoint_size = getattr(checkpoint_file, "size", None)
@@ -96,13 +101,45 @@ def download_wandb_training_run(
     if checkpoint_name == DEFAULT_CHECKPOINT_FILE and default_checkpoint_unavailable:
         files.pop(checkpoint_name, None)
         fallback_files = {
-            file.name: file for file in run.files(names=[FALLBACK_CHECKPOINT_FILE])
+            file.name: file
+            for file in run.files(names=[FALLBACK_CHECKPOINT_FILE])
+            if getattr(file, "size", None) != 0
         }
         if FALLBACK_CHECKPOINT_FILE in fallback_files:
             files.update(fallback_files)
             source_checkpoint_name = FALLBACK_CHECKPOINT_FILE
+        else:
+            candidates = {
+                file.name: file
+                for file in run.files()
+                if is_wsd_checkpoint(file.name) and getattr(file, "size", None) != 0
+            }
+            if len(candidates) > 1:
+                raise ValueError(
+                    f"W&B run {run_path} has multiple WSD final checkpoints. "
+                    "Select one with --wandb-checkpoint: "
+                    + ", ".join(sorted(candidates))
+                )
+            if candidates:
+                files.update(candidates)
+                source_checkpoint_name = next(iter(candidates))
+    recover_wsd_config = (
+        is_wsd_checkpoint(source_checkpoint_name) and HYDRA_RUN_FILES[0] not in files
+    )
+    if recover_wsd_config:
+        files.update(
+            {
+                file.name: file
+                for file in run.files(names=["wandb-metadata.json"])
+                if getattr(file, "size", None) != 0
+            }
+        )
     required_names = [
-        *(HYDRA_RUN_FILES if require_overrides else HYDRA_RUN_FILES[:1]),
+        *(
+            ["wandb-metadata.json"]
+            if recover_wsd_config
+            else (HYDRA_RUN_FILES if require_overrides else HYDRA_RUN_FILES[:1])
+        ),
         source_checkpoint_name,
     ]
     missing = [name for name in required_names if name not in files]
@@ -121,6 +158,8 @@ def download_wandb_training_run(
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     download_names = [name for name in HYDRA_RUN_FILES if name in files]
+    if recover_wsd_config:
+        download_names.append("wandb-metadata.json")
     download_names.append(source_checkpoint_name)
     for name in download_names:
         remote_file = files[name]
@@ -171,8 +210,17 @@ def download_wandb_training_run(
                 )
             )
 
-    resolved_checkpoint_path = destination / checkpoint_name
+        if recover_wsd_config and name == "wandb-metadata.json":
+            recover_wsd_run_config(
+                target,
+                checkpoint_name=source_checkpoint_name,
+                destination=destination,
+                run_config=getattr(run, "config", {}),
+            )
+
+    resolved_checkpoint_path = destination / source_checkpoint_name
     if source_checkpoint_name == FALLBACK_CHECKPOINT_FILE:
+        resolved_checkpoint_path = destination / checkpoint_name
         convert_checkpoint_to_safetensors(
             destination / source_checkpoint_name,
             resolved_checkpoint_path,

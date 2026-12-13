@@ -8,7 +8,9 @@ from typing import Any
 
 import hydra
 import rootutils
+import torch
 from omegaconf import DictConfig, ListConfig, OmegaConf
+from threadpoolctl import threadpool_limits
 
 rootutils.setup_root(__file__, indicator=".project-root", pythonpath=True)
 
@@ -60,6 +62,14 @@ def _tasks(value: Any) -> str | list[str]:
 @hydra.main(version_base="1.3", config_path="../configs", config_name="hear.yaml")
 def main(config: DictConfig) -> None:
     OmegaConf.resolve(config)
+    if int(config.cpu_threads) <= 0:
+        raise ValueError("cpu_threads must be positive")
+    torch.set_num_threads(int(config.cpu_threads))
+    with threadpool_limits(limits=int(config.cpu_threads)):
+        _evaluate(config)
+
+
+def _evaluate(config: DictConfig) -> None:
     result = run_hear_evaluation(
         artifact_path=Path(config.artifact),
         tasks=_tasks(config.tasks),
@@ -78,6 +88,13 @@ def main(config: DictConfig) -> None:
         load_probe_data_in_memory=bool(config.probe.load_data_in_memory),
         probe_max_ram_cache_gb=float(config.probe.max_ram_cache_gb),
         probe_pin_memory=bool(config.probe.pin_memory),
+        probe_gpu_cache=bool(config.probe.gpu_cache),
+        probe_max_gpu_cache_gb=float(config.probe.max_gpu_cache_gb),
+        retain_embeddings=bool(config.extraction.retain_embeddings),
+        extraction_async_write=bool(config.extraction.async_write),
+        keep_encoder_on_device=bool(config.extraction.keep_encoder_on_device),
+        resume_probes=bool(config.probe.resume),
+        progress_interval_seconds=float(config.progress_interval_seconds),
         confirm_full_download=bool(config.data.confirm_full_download),
         wandb_mode=str(config.wandb.mode),
     )

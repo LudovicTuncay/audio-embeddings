@@ -1,11 +1,46 @@
+from collections.abc import Callable
+import functools
 from typing import Any, Dict, Optional, Tuple
 
 import torch
+import torch.nn.functional as F
 
 from src.models.best_rq22_module import BestRQ22Module
 from src.models.components.quantizer_targets import QuantizerTargets
 from src.models.components.quantizer_targets import hard_target_indices
 from src.models.components.quantizer_targets import stage_targets
+
+
+def _context_classification_loss(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    token_mask: torch.Tensor,
+    context_weights: torch.Tensor,
+    context_loss_weight: torch.Tensor,
+    z_loss_weight: float,
+    vocab_size: int,
+) -> tuple[torch.Tensor, ...]:
+    """Hard-target CE split into masked and weighted context terms, plus z-loss.
+
+    token_mask [N] marks masked tokens; context_weights [N] is zero on them. Means
+    are taken over each token group, as in BestRQ23Module._split_context_loss.
+    """
+    per_token = F.cross_entropy(
+        logits.reshape(-1, vocab_size), targets.reshape(-1), reduction="none"
+    ).reshape(targets.shape)
+    batch = per_token.shape[0]
+    masked = token_mask.to(per_token.dtype)
+    masked_loss = (per_token * masked).sum() / (masked.sum() * batch)
+    context_loss = (per_token * context_weights).sum() / ((1.0 - masked).sum() * batch)
+    ce_loss = masked_loss + context_loss_weight * context_loss
+    z_loss = logits.logsumexp(dim=-1).square().mean()
+    return ce_loss + z_loss_weight * z_loss, ce_loss, masked_loss, context_loss, z_loss
+
+
+@functools.lru_cache(maxsize=1)
+def _compiled_context_classification_loss() -> Callable[..., tuple[torch.Tensor, ...]]:
+    # Module-level so checkpoints/deepcopy never retain a compiled closure.
+    return torch.compile(_context_classification_loss, dynamic=False)
 
 
 class BestRQ23Module(BestRQ22Module):
@@ -30,6 +65,10 @@ class BestRQ23Module(BestRQ22Module):
         rvq: Optional[Dict[str, Any]] = None,
         compile_modules: Optional[list[str]] = None,
         target_loss: Optional[Dict[str, Any]] = None,
+        compile_options: Optional[Dict[str, Any]] = None,
+        train_metric_interval: int = 0,
+        compile_loss: bool = False,
+        lr_scheduler: Optional[Dict[str, Any]] = None,
     ) -> None:
         super().__init__(
             optimizer=optimizer,
@@ -47,6 +86,10 @@ class BestRQ23Module(BestRQ22Module):
             rvq=rvq,
             compile_modules=compile_modules,
             target_loss=target_loss,
+            compile_options=compile_options,
+            train_metric_interval=train_metric_interval,
+            compile_loss=compile_loss,
+            lr_scheduler=lr_scheduler,
         )
 
         self.predict_all_tokens = bool(predict_all_tokens)
@@ -164,6 +207,50 @@ class BestRQ23Module(BestRQ22Module):
         )
         return min_distances.sqrt().reciprocal()
 
+    @staticmethod
+    def _dense_context_weights(
+        token_mask: torch.Tensor,
+        *,
+        grid_size: Tuple[int, int],
+        distance_weighted: bool,
+    ) -> torch.Tensor:
+        """Per-token context weights [N], zero on masked tokens.
+
+        Same values as _context_distance_weights at the context positions, built
+        from the boolean mask without nonzero() so it never waits on the GPU.
+        """
+        context = ~token_mask
+        if not distance_weighted:
+            return context.float()
+        grid_width = int(grid_size[1])
+        index = torch.arange(token_mask.numel(), device=token_mask.device)
+        positions = torch.stack(
+            [torch.div(index, grid_width, rounding_mode="floor"), index % grid_width],
+            dim=-1,
+        ).float()
+        distances = (positions[:, None, :] - positions[None, :, :]).square().sum(-1)
+        nearest_mask = (
+            distances.masked_fill(~token_mask[None, :], float("inf"))
+            .amin(dim=-1)
+            .sqrt()
+        )
+        return torch.where(context, nearest_mask.sqrt().reciprocal(), 0.0)
+
+    def _check_shared_mask(
+        self, per_token_shape: torch.Size, mask: torch.Tensor
+    ) -> None:
+        if per_token_shape[:2] != mask.shape:
+            raise ValueError(
+                "Per-token loss and mask shapes must match: "
+                f"{tuple(per_token_shape)} vs {tuple(mask.shape)}"
+            )
+        # Training expands one mask over the batch (stride 0): shared by construction.
+        if mask.shape[0] > 1 and mask.stride(0) != 0:
+            if not torch.equal(mask, mask[:1].expand_as(mask)):
+                raise ValueError(
+                    "Weighted context loss currently requires one shared mask per batch"
+                )
+
     def _total_training_steps(self, total_steps: int | None = None) -> int:
         if total_steps is not None:
             if total_steps <= 0:
@@ -226,34 +313,29 @@ class BestRQ23Module(BestRQ22Module):
         *,
         mask: torch.Tensor,
         grid_size: Tuple[int, int],
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        self._check_shared_mask(per_token_loss.shape, mask)
         token_mask = mask[0]
-        if per_token_loss.shape[:2] != mask.shape:
-            raise ValueError(
-                "Per-token loss and mask shapes must match: "
-                f"{tuple(per_token_loss.shape)} vs {tuple(mask.shape)}"
-            )
-        if not torch.equal(mask, token_mask.unsqueeze(0).expand_as(mask)):
-            raise ValueError(
-                "Weighted context loss currently requires one shared mask per batch"
-            )
-
-        mask_indices = torch.nonzero(token_mask).flatten()
-        keep_indices = torch.nonzero(~token_mask).flatten()
-        distance_weights = self._context_distance_weights(
-            keep_indices=keep_indices,
-            mask_indices=mask_indices,
+        context_weights = self._dense_context_weights(
+            token_mask,
             grid_size=grid_size,
             distance_weighted=self.context_loss_distance_weighted,
         ).to(dtype=per_token_loss.dtype)
-
-        masked_loss = per_token_loss[:, mask_indices].mean()
-        context_loss = (
-            per_token_loss[:, keep_indices] * distance_weights.unsqueeze(0)
-        ).mean()
-        context_weight = self._current_context_loss_weight()
+        masked = token_mask.to(per_token_loss.dtype)
+        batch = per_token_loss.shape[0]
+        masked_loss = (per_token_loss * masked).sum() / (masked.sum() * batch)
+        context_loss = (per_token_loss * context_weights).sum() / (
+            (1.0 - masked).sum() * batch
+        )
+        context_weight = self._context_loss_weight_tensor(per_token_loss.device)
         combined = masked_loss + context_weight * context_loss
         return combined, masked_loss, context_loss, context_weight
+
+    def _context_loss_weight_tensor(self, device: torch.device) -> torch.Tensor:
+        # A fill kernel; creating it from a CPU tensor would synchronize.
+        return torch.full(
+            (), self._current_context_loss_weight(), device=device, dtype=torch.float32
+        )
 
     def _classification_loss_for_tokens(
         self,
@@ -271,23 +353,54 @@ class BestRQ23Module(BestRQ22Module):
                 grid_size=grid_size,
             )
 
-        per_token_loss = self._cross_entropy_per_token(
-            logits,
-            targets,
-            vocab_size=self.vocab_size,
-        )
-        ce_loss, masked_loss, context_loss, context_weight = self._split_context_loss(
-            per_token_loss,
-            mask=mask,
-            grid_size=grid_size,
-        )
-        z_loss = logits.logsumexp(dim=-1).square().mean()
-        loss = ce_loss + self.z_loss_weight * z_loss
+        if (
+            self.hparams.compile_loss
+            and self.training
+            and torch.is_grad_enabled()
+            and isinstance(targets, torch.Tensor)
+            and type(self.criterion) is torch.nn.CrossEntropyLoss
+            and self.criterion.weight is None
+            and self.criterion.label_smoothing == 0.0
+            and self.criterion.ignore_index == -100
+        ):
+            self._check_shared_mask(targets.shape, mask)
+            token_mask = mask[0]
+            context_weight = self._context_loss_weight_tensor(logits.device)
+            loss, ce_loss, masked_loss, context_loss, z_loss = (
+                _compiled_context_classification_loss()(
+                    logits,
+                    targets,
+                    token_mask,
+                    self._dense_context_weights(
+                        token_mask,
+                        grid_size=grid_size,
+                        distance_weighted=self.context_loss_distance_weighted,
+                    ),
+                    context_weight,
+                    self.z_loss_weight,
+                    self.vocab_size,
+                )
+            )
+        else:
+            per_token_loss = self._cross_entropy_per_token(
+                logits,
+                targets,
+                vocab_size=self.vocab_size,
+            )
+            ce_loss, masked_loss, context_loss, context_weight = (
+                self._split_context_loss(
+                    per_token_loss,
+                    mask=mask,
+                    grid_size=grid_size,
+                )
+            )
+            z_loss = logits.logsumexp(dim=-1).square().mean()
+            loss = ce_loss + self.z_loss_weight * z_loss
         self._last_loss_terms = {
             "ce_loss": ce_loss.detach(),
             "masked_ce_loss": masked_loss.detach(),
             "weighted_context_ce_loss": context_loss.detach(),
-            "context_loss_weight": logits.new_tensor(context_weight),
+            "context_loss_weight": context_weight,
             "z_loss": z_loss.detach(),
         }
         return loss
@@ -336,7 +449,7 @@ class BestRQ23Module(BestRQ22Module):
             loss_terms[f"rvq_loss_stage_{stage_idx}"] = ce_loss.detach()
             loss_terms[f"rvq_masked_loss_stage_{stage_idx}"] = masked_loss.detach()
             loss_terms[f"rvq_context_loss_stage_{stage_idx}"] = context_loss.detach()
-            loss_terms["context_loss_weight"] = logits.new_tensor(context_weight)
+            loss_terms["context_loss_weight"] = context_weight
             if self.z_loss_weight > 0.0:
                 loss_terms[f"rvq_z_loss_stage_{stage_idx}"] = z_loss.detach()
 
@@ -362,12 +475,9 @@ class BestRQ23Module(BestRQ22Module):
                 or "context_" in name
             ):
                 continue
-            self.log(
-                f"{stage}/{name}",
+            self._log_stage_metric(
+                name,
                 value,
-                on_step=stage == "train",
-                on_epoch=True,
-                prog_bar=False,
+                stage=stage,
                 batch_size=batch_size,
-                sync_dist=True,
             )

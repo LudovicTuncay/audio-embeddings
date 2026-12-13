@@ -23,7 +23,7 @@ class AudioEmbeddingConfig(PretrainedConfig):
         feature_encoder_kwargs: dict[str, Any] | None = None,
         sampling_rate: int = 16000,
         spectrogram_adjustment_mode: str = "pad",
-        extraction_preset: str = "overlap50_two_phase",
+        extraction_preset: str = "native_one_phase",
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)

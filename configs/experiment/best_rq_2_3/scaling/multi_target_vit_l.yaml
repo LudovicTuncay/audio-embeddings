@@ -1,0 +1,16 @@
+# @package _global_
+defaults:
+  - /experiment/best_rq_2_3/scaling/cooldown_pilot_vit_l
+  - _self_
+run_name_prefix: best-rq-2-3-vit-l-multi-target
+trainer:
+  max_steps: 2000000
+  # Direct runs also stop early; Slurm submission adds elapsed time on resume.
+  max_time: "00:19:00:00"
+model:
+  lr_scheduler:
+    target_steps: [100000, 200000, 300000, 500000, 750000, 1000000, 1500000, 2000000]
+    cooldown_steps: 0.1
+    # Full stable checkpoints for optional 20% cooldown branches later.
+    additional_stable_steps: [80000, 160000, 240000, 400000, 600000, 800000, 1200000, 1600000]
+    stable_checkpoint_top_k: -1

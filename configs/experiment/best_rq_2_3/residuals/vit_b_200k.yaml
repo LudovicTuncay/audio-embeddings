@@ -1,0 +1,13 @@
+# @package _global_
+defaults:
+  - /experiment/best_rq_2_3/scaling/multi_target_vit_b
+  - _self_
+
+# The completed ViT-B scaling recipe, restricted to its 180k -> 200k branch.
+run_name_prefix: best-rq-2-3-vit-b-standard
+trainer:
+  max_steps: 200000
+model:
+  lr_scheduler:
+    target_steps: [200000]
+    additional_stable_steps: []

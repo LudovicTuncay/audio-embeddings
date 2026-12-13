@@ -1,0 +1,37 @@
+# @package _global_
+
+# BEST-RQ-3 candidate with 128x8 patches (156.25 ms per token): 64 patches per 10 s
+# clip instead of 128, so the encoder sees 13 visible tokens at 80% masking. The hMLP
+# first stage merges all 8 frames (4x8), keeping the GEMM stem.
+#
+# Fit the codebook before training; it is written to model.quantizer.artifact_path:
+#   python scripts/train_codebook.py experiment=best_rq_3_candidate/patch_128x8
+defaults:
+  - /experiment/best_rq_3_candidate/default
+  - _self_
+
+run_name_prefix: best-rq-3-candidate-patch-128x8
+
+model:
+  quantizer:
+    artifact_path: ${oc.env:BEST_RQ3C_PATCH128X8_KMEANS_ARTIFACT,${paths.root_dir}/artifacts/codebooks/audioset_best_128x512_128x8_kmeans_2m.pt}
+  net:
+    patch_embed:
+      patch_size: [128, 8]
+      hmlp_kernel_schedule:
+        - [4, 8]
+        - [2, 1]
+        - [2, 1]
+        - [2, 1]
+        - [2, 1]
+        - [2, 1]
+    masking:
+      patch_size: [128, 8]
+    encoder:
+      num_patches: 64
+    predictor:
+      num_patches: 64
+
+# Same settings as the 128x4 codebook (2M patches, 8192 codes, seed 21072023).
+codebook_train:
+  output_path: ${model.quantizer.artifact_path}

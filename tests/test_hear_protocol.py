@@ -270,7 +270,7 @@ def test_probe_progress_renderer_shows_current_stage() -> None:
                 "hyperparameter grid",
             )
         )
-        assert len(progress.progress.tasks) == 3
+        assert len(progress.progress.tasks) == 2
         run_row = progress.rows[("beehive_states [cuda:0]", "run")]
         run_task = next(task for task in progress.progress.tasks if task.id == run_row)
         assert (run_task.completed, run_task.total) == (12, 500)
@@ -298,16 +298,14 @@ def test_probe_progress_renderer_shows_current_stage() -> None:
             )
         )
         assert progress.rows[("beehive_states [cuda:0]", "run")] != run_row
-        assert len(progress.progress.tasks) == 3
-        row = progress.rows[("beehive_states [cuda:0]", "epoch")]
-        task = next(task for task in progress.progress.tasks if task.id == row)
-        assert task.total is None
+        assert len(progress.progress.tasks) == 2
+        assert ("beehive_states [cuda:0]", "epoch") not in progress.rows
 
     rendered = console.export_text()
     assert "beehive_states [cuda:0]" in rendered
-    assert "epoch validation" in rendered
-    assert "selection config 3/8" in rendered
-    assert "0/?" in rendered
+    assert "epoch batches" not in rendered
+    assert "epoch validation" not in rendered
+    assert "epochs" in rendered
     assert "configurations" in rendered
     assert "3/8" in rendered
     assert "selection config 4/8" in rendered

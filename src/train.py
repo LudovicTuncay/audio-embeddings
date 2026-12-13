@@ -4,6 +4,7 @@ import gc
 import json
 import shutil
 import time
+import warnings
 from copy import deepcopy
 from datetime import timedelta
 from pathlib import Path
@@ -25,6 +26,7 @@ from src.callbacks.safetensors_callback import (  # noqa: E402
 )
 from src.utils import RankedLogger, extras  # noqa: E402
 from src.utils import instantiate_callbacks, instantiate_loggers  # noqa: E402
+from src.utils.logging_utils import upload_hydra_snapshot  # noqa: E402
 from src.utils.wsd_multitarget import StableMilestoneCheckpoint  # noqa: E402
 from src.utils.wsd_multitarget import WSDMultiTargetPlan, WSDTarget  # noqa: E402
 from src.utils.wsd_multitarget import build_wsd_multitarget_plan  # noqa: E402
@@ -34,6 +36,14 @@ from slurm_scripts.submit_timing import load_checkpoint_elapsed_time  # noqa: E4
 from slurm_scripts.submit_timing import parse_lightning_time  # noqa: E402
 
 log = RankedLogger(__name__, rank_zero_only=True)
+
+# Lightning's pytree helper (2.5.6, unchanged on its master) still builds
+# torch's LeafSpec, which torch 2.14 deprecates. Harmless; silence only that.
+warnings.filterwarnings(
+    "ignore",
+    message=r"`isinstance\(treespec, LeafSpec\)` is deprecated",
+    category=FutureWarning,
+)
 
 
 def _run_single_training(
@@ -57,6 +67,7 @@ def _run_single_training(
         isinstance(callbacks_cfg, DictConfig)
         and "model_checkpoint" in callbacks_cfg
         and callbacks_cfg.model_checkpoint is None
+        and cfg.trainer.get("enable_checkpointing", True)
     ):
         log.warning(
             "`callbacks.model_checkpoint` is null in the composed config. "
@@ -65,8 +76,10 @@ def _run_single_training(
             "override or set explicit checkpoint fields in the experiment config."
         )
 
-    if cfg.get("train") and not any(
-        isinstance(callback, ModelCheckpoint) for callback in callbacks
+    if (
+        cfg.get("train")
+        and cfg.trainer.get("enable_checkpointing", True)
+        and not any(isinstance(callback, ModelCheckpoint) for callback in callbacks)
     ):
         log.warning(
             "No explicit ModelCheckpoint callback was instantiated from config; "
@@ -86,16 +99,7 @@ def _run_single_training(
                     str(config_tree_path), policy="now", base_path=cfg.paths.output_dir
                 )
 
-            hydra_dir = Path(cfg.paths.output_dir, ".hydra")
-            if hydra_dir.exists() and hydra_dir.is_dir():
-                log.info("Logging .hydra folder to WandB...")
-                for hydra_file in hydra_dir.iterdir():
-                    if hydra_file.is_file():
-                        lg.experiment.save(
-                            str(hydra_file),
-                            policy="now",
-                            base_path=cfg.paths.output_dir,
-                        )
+            upload_hydra_snapshot(lg, Path(cfg.paths.output_dir))
 
     log.info(f"Instantiating trainer <{cfg.trainer._target_}>")
     trainer: L.Trainer = hydra.utils.instantiate(
@@ -230,7 +234,9 @@ def _materialize_stage_hydra_snapshot(
     # The root Hydra snapshot describes the overall multi-target request. Each
     # stage needs the effective config after max_steps, scheduler, checkpoint,
     # logger, and output paths have been specialized for that stage.
-    OmegaConf.save(cfg, stage_hydra_dir / "config.yaml")
+    OmegaConf.save(cfg, stage_hydra_dir / "config.yaml", resolve=True)
+    if not (stage_hydra_dir / "overrides.yaml").is_file():
+        OmegaConf.save(OmegaConf.create([]), stage_hydra_dir / "overrides.yaml")
 
 
 def _stable_config(
@@ -286,6 +292,20 @@ def _cooldown_config(
             if "wandb_offline_checkpoint" in callbacks_cfg:
                 callbacks_cfg.wandb_offline_checkpoint = None
     return stage_cfg
+
+
+def _export_final_checkpoint(
+    cfg: DictConfig, trainer: L.Trainer, checkpoint: Path, output: Path
+) -> None:
+    if trainer.is_global_zero:
+        calibrate = cfg.get("whitening", {}).get("enabled", False)
+        convert_checkpoint_to_safetensors(
+            checkpoint,
+            output,
+            whitening_config=cfg if calibrate else None,
+            device=trainer.strategy.root_device,
+        )
+    trainer.strategy.barrier("export-final-checkpoint")
 
 
 def _finish_wandb() -> None:
@@ -412,6 +432,7 @@ def _finalize_stable_retention(
         if checkpoint_path.absolute() not in retained_paths:
             checkpoint_path.unlink(missing_ok=True)
     summary = {
+        "additional_stable_steps": list(plan.additional_stable_steps),
         "warmup_steps": plan.warmup_steps,
         "stable_checkpoint_top_k": plan.stable_checkpoint_top_k,
         "stable_checkpoint_monitor": plan.monitor,
@@ -440,7 +461,8 @@ def _completed_multitarget_artifacts(
         return None
     expected_plan = [asdict_target(target) for target in plan.execution_order]
     if (
-        summary.get("warmup_steps") != plan.warmup_steps
+        summary.get("additional_stable_steps", []) != list(plan.additional_stable_steps)
+        or summary.get("warmup_steps") != plan.warmup_steps
         or summary.get("stable_checkpoint_top_k") != plan.stable_checkpoint_top_k
         or summary.get("stable_checkpoint_monitor") != plan.monitor
         or summary.get("stable_checkpoint_mode") != plan.mode
@@ -453,6 +475,24 @@ def _completed_multitarget_artifacts(
     ):
         return None
     return final_artifacts
+
+
+def _save_wsd_resume_checkpoint(trainer: L.Trainer) -> None:
+    """Persist the exact stopping step, even between periodic checkpoint saves."""
+    callback = trainer.checkpoint_callback
+    if not isinstance(callback, ModelCheckpoint) or not callback.save_last:
+        raise RuntimeError(
+            "Multi-target WSD requires ModelCheckpoint with save_last=True"
+        )
+    if not callback.last_model_path:
+        if callback.dirpath is None:
+            raise RuntimeError(
+                "Multi-target WSD checkpoint directory is not configured"
+            )
+        callback.last_model_path = str(Path(callback.dirpath) / "last.ckpt")
+    # Lightning's on_train_end can leave last.ckpt at an earlier periodic save.
+    # All ranks must participate so distributed optimizer state is preserved.
+    trainer.save_checkpoint(callback.last_model_path, weights_only=False)
 
 
 def _run_multitarget_wsd(
@@ -500,10 +540,6 @@ def _run_multitarget_wsd(
                 "resume from a stable-stage checkpoint."
             )
         stable_cfg = _stable_config(cfg, plan, output_dir=stable_output)
-        _materialize_stage_hydra_snapshot(
-            stable_cfg,
-            source_hydra_dir=root_output / ".hydra",
-        )
         stable_resume = (
             Path(str(stable_cfg.ckpt_path)).expanduser()
             if stable_cfg.get("ckpt_path")
@@ -514,10 +550,15 @@ def _run_multitarget_wsd(
             checkpoint_path=stable_resume,
             deadline=deadline,
         )
+        _materialize_stage_hydra_snapshot(
+            stable_cfg,
+            source_hydra_dir=root_output / ".hydra",
+        )
         stable_objects = _run_single_training(
             stable_cfg,
             extra_callbacks=(milestone_callback,),
         )
+        _save_wsd_resume_checkpoint(stable_objects["trainer"])
         stable_step = int(stable_objects["trainer"].global_step)
 
         if stable_step < plan.stable_end_step:
@@ -595,10 +636,6 @@ def _run_multitarget_wsd(
             output_dir=branch_output,
             checkpoint_path=branch_resume_checkpoint,
         )
-        _materialize_stage_hydra_snapshot(
-            branch_cfg,
-            source_hydra_dir=root_output / ".hydra",
-        )
         remaining_seconds = _apply_job_deadline(
             branch_cfg,
             checkpoint_path=branch_resume_checkpoint,
@@ -622,7 +659,12 @@ def _run_multitarget_wsd(
             f"Running cooldown target={target.target_steps} from stable "
             f"step={target.decay_start_step} for {target.cooldown_steps} steps"
         )
+        _materialize_stage_hydra_snapshot(
+            branch_cfg,
+            source_hydra_dir=root_output / ".hydra",
+        )
         branch_objects = _run_single_training(branch_cfg, run_test=False)
+        _save_wsd_resume_checkpoint(branch_objects["trainer"])
         branch_step = int(branch_objects["trainer"].global_step)
         if branch_step < target.target_steps:
             checkpoint_callback = branch_objects["trainer"].checkpoint_callback
@@ -654,9 +696,9 @@ def _run_multitarget_wsd(
                 "Cooldown branch did not have a ModelCheckpoint callback"
             )
         final_checkpoint = Path(checkpoint_callback.last_model_path)
-        if branch_objects["trainer"].is_global_zero:
-            convert_checkpoint_to_safetensors(final_checkpoint, final_safetensors)
-        branch_objects["trainer"].strategy.barrier(f"export-{target.artifact_stem}")
+        _export_final_checkpoint(
+            branch_cfg, branch_objects["trainer"], final_checkpoint, final_safetensors
+        )
         provenance_path = Path(f"{final_safetensors}.provenance.json")
         _upload_files(
             branch_objects["logger"],
@@ -704,7 +746,30 @@ def main(cfg: DictConfig) -> Dict[str, Any]:
     plan = _multitarget_plan(cfg)
     if plan is not None:
         return _run_multitarget_wsd(cfg, plan)
-    return _run_single_training(cfg)
+    if not (cfg.get("train") and cfg.get("whitening", {}).get("enabled", False)):
+        return _run_single_training(cfg)
+    objects = _run_single_training(cfg, run_test=False)
+    trainer = objects["trainer"]
+    if (
+        trainer.checkpoint_callback is not None
+        and not trainer.fast_dev_run
+        and trainer.max_steps > 0
+        and trainer.global_step >= trainer.max_steps
+    ):
+        # Save the exact endpoint even when the last periodic save was earlier.
+        checkpoint = Path(trainer.checkpoint_callback.dirpath) / "last.ckpt"
+        trainer.save_checkpoint(checkpoint)
+        output = checkpoint.with_suffix(".safetensors")
+        _export_final_checkpoint(cfg, trainer, checkpoint, output)
+        _upload_files(
+            objects["logger"],
+            (output, Path(f"{output}.provenance.json")),
+            base_path=checkpoint.parent.parent,
+        )
+        objects["final_artifacts"] = [output]
+    if cfg.get("test"):
+        _run_test(objects)
+    return objects
 
 
 if __name__ == "__main__":

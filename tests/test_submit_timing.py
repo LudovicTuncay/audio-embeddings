@@ -141,3 +141,32 @@ def test_resumed_job_adds_checkpoint_elapsed_time_to_trainer_limit(
     timing_main()
 
     assert capsys.readouterr().out.strip() == "00:19:50:00"
+
+
+def test_twenty_hour_job_reserves_one_hour(monkeypatch, capsys):
+    monkeypatch.chdir(PROJECT_ROOT)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "submit.py",
+            "best_rq_2_3/scaling/multi_target_vit_b",
+            "--time",
+            "20:00:00",
+            "--buffer-minutes",
+            "60",
+            "--dry-run",
+        ],
+    )
+    main()
+    script = capsys.readouterr().out
+    assert "#SBATCH --time=20:00:00" in script
+    assert 'TRAINER_MAX_TIME="00:19:00:00"' in script
+
+
+@pytest.mark.parametrize("minutes", [-1, 1200, 1201])
+def test_invalid_shutdown_buffers_are_rejected(minutes):
+    from slurm_scripts.submit_timing import resolve_qos_and_max_time
+
+    with pytest.raises(ValueError, match="buffer"):
+        resolve_qos_and_max_time("20:00:00", buffer_minutes=minutes)

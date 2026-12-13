@@ -23,6 +23,7 @@ SPECTROGRAM_TARGETS = {
     "src.models.best_rq2_module.BestRQ2Module": "encoder",
     "src.models.best_rq22_module.BestRQ22Module": "encoder",
     "src.models.best_rq23_module.BestRQ23Module": "encoder",
+    "src.models.best_rq3_candidate_module.BestRQ3CandidateModule": "encoder",
 }
 WAVEFORM_TARGETS = {
     "src.models.best_rq3_module.BestRQ3Module": "encoder",
@@ -207,6 +208,20 @@ def _single_waveform(waveform: torch.Tensor) -> torch.Tensor:
     return waveform.unsqueeze(0)
 
 
+class WhiteningTransform(nn.Module):
+    """Checkpoint-fitted PCA projection followed by cosine normalization."""
+
+    def __init__(self, dim: int) -> None:
+        super().__init__()
+        self.register_buffer("mean", torch.zeros(dim))
+        self.register_buffer("projection", torch.eye(dim))
+
+    def forward(self, values: torch.Tensor) -> torch.Tensor:
+        return F.normalize(
+            (values.float() - self.mean.float()) @ self.projection.float(), dim=-1
+        )
+
+
 class SpectrogramPatchAdapter(HearEncoderAdapter):
     def __init__(self, config: Mapping[str, Any], spec: AdapterSpec) -> None:
         super().__init__()
@@ -227,11 +242,16 @@ class SpectrogramPatchAdapter(HearEncoderAdapter):
                 patch_size=self.patch_embed.patch_size,
             )
         )
+        self.whitening = nn.ModuleDict()
         self.adjustment_mode = str(model.get("spectrogram_adjustment_mode", "pad"))
         if self.adjustment_mode not in {"pad", "truncate"}:
             raise ValueError(
                 f"Unknown spectrogram_adjustment_mode {self.adjustment_mode!r}"
             )
+
+    def enable_whitening(self) -> None:
+        for level in ("clip", "frame"):
+            self.whitening[level] = WhiteningTransform(self.embedding_dim)
 
     def _phase_tokens(
         self,
@@ -311,6 +331,9 @@ class SpectrogramPatchAdapter(HearEncoderAdapter):
             phases.append((embeddings, timestamps_ms))
 
         merged, timestamps, scene = merge_phases(phases)
+        if self.whitening and preset_name == "native_one_phase":
+            scene = self.whitening["clip"](scene)
+            merged = self.whitening["frame"](merged)
         return EmbeddingOutput(merged, timestamps, scene)
 
 
@@ -414,6 +437,10 @@ def _load_inference_weights(
     source_state: Mapping[str, torch.Tensor],
 ) -> None:
     source = _normalized_source_state(source_state)
+    if isinstance(adapter, SpectrogramPatchAdapter) and any(
+        key.startswith("whitening.") for key in source
+    ):
+        adapter.enable_whitening()
     canonical: dict[str, torch.Tensor] = {}
     missing: list[str] = []
     for expected_key in adapter.state_dict():

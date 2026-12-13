@@ -1,0 +1,20 @@
+defaults:
+  - hear
+  - _self_
+
+# Starting point for RTX 4070 Ti SUPER (16 GB) / Ryzen 7 7800X3D / 64 GB RAM.
+# The GPU benchmark should compare 1/2/4/8 probes and 4/6/8 audio workers.
+device: cuda
+cpu_threads: 1
+
+extraction:
+  workers: 6
+  prefetch_factor: 2
+  keep_encoder_on_device: true
+
+probe:
+  max_parallel: 4
+  gpu_memory_reserve_mb: 2048
+  # Fold-cache ceiling, not a cap on total process RAM. Leaves room for workers,
+  # probe batches, the encoder, and the OS on the target 64 GB machine.
+  max_ram_cache_gb: 40

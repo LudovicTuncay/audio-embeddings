@@ -46,6 +46,8 @@ class AudioEmbeddingModel(PreTrainedModel):
                 else WaveformConvAdapter
             )
             self.adapter = adapter_type(adapter_config, spec)
+            if getattr(config, "has_whitening", False):
+                self.adapter.enable_whitening()
         self.post_init()
 
     def _init_weights(self, module: torch.nn.Module) -> None:

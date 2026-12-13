@@ -71,7 +71,13 @@ class FlopsProfilerCallback(Callback):
         loggers = list(getattr(trainer, "loggers", []) or [])
 
         try:
-            hparams = self._collect_flops_hparams(trainer=trainer, pl_module=pl_module)
+            # Profile eagerly: compiled modules would otherwise be compiled (and,
+            # with max-autotune, autotuned) for this batch-1 input that training
+            # never uses, adding minutes to every cold start.
+            with torch.compiler.set_stance("force_eager"):
+                hparams = self._collect_flops_hparams(
+                    trainer=trainer, pl_module=pl_module
+                )
         except Exception as exc:
             if self.fail_on_error:
                 raise

@@ -1,0 +1,21 @@
+# @package _global_
+# Opt-in local performance settings; validate throughput on each target GPU.
+defaults:
+  - /experiment/best_rq_2_2/scaling/vit_l
+  - _self_
+
+run_name_prefix: best-rq-2-2-hmlp-performance
+
+trainer:
+  benchmark: true
+
+model:
+  compile_loss: true
+  compile_modules: [encoder, predictor]
+  compile_options:
+    # At small local batches, separately compiled projections add overhead.
+    # Default mode also avoids CUDA graphs and their persistent-RoPE cache conflict.
+    mode: default
+  net:
+    patch_embed:
+      channels_last: true

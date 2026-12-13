@@ -1,0 +1,179 @@
+{
+  "retrieved": "2026-09-19",
+  "source": "https://github.com/hearbenchmark/hear-benchmark/blob/9d9e55b26a8e4e708db840442e8b4e4e1acff168/docs/leaderboard.csv",
+  "sha256": "544fe47c8e82babb1f35d9db791c809a163404a0d8c1ac73542ee5d220f895dc",
+  "models": {
+    "AMAAI Lab wav2vec2+DDSP": {
+      "parameters_m": 98.8,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "AMAAI wav2vec2 music+speech": {
+      "parameters_m": 300.0,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "Sony UDONS ViT": {
+      "parameters_m": 11.1,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "CP-JKU PaSST 2lvl": {
+      "parameters_m": 86.2,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "CP-JKU PaSST 2lvl+mel": {
+      "parameters_m": 86.2,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "CP-JKU PaSST base": {
+      "parameters_m": 86.2,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "CREPE": {
+      "parameters_m": 22.2,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "CVSSP PANNS": {
+      "parameters_m": 80.8,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "Descript/MARL Wav2CLIP": {
+      "parameters_m": 11.7,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "GURA Avg H+w+C": {
+      "parameters_m": 1339,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "GURA Avg Hubert+Crepe": {
+      "parameters_m": 1022,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "GURA Avg Hubert+wav2vec2": {
+      "parameters_m": 634,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "GURA Cat H+w+C": {
+      "parameters_m": 1339,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "GURA Cat Hubert+wav2vec2": {
+      "parameters_m": 634,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "GURA Cat wav2vec2+crepe": {
+      "parameters_m": 339,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "GURA Fuse Cat H+w+C": {
+      "parameters_m": 1339,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "GURA Fuse Cat H+w+C (time)": {
+      "parameters_m": 1339,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "GURA Fuse Hubert": {
+      "parameters_m": 1000,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "GURA Fuse wav2vec2": {
+      "parameters_m": 317,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "GURA Hubert": {
+      "parameters_m": 1000,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "IUT-CSE MLP (audio)": {
+      "parameters_m": 0.2,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "IUT-CSE MLP (keyword)": {
+      "parameters_m": 0.4,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "Kuroyanagi hearline": {
+      "parameters_m": 10.172288,
+      "parameter_source": "https://github.com/ibkuroyagi/hear2021-submit/blob/d080afbe176140493e1c343f813f46751470433a/hearline/models/conformer.py",
+      "parameter_basis": "Counted ConformerEncoder and fc1: 10,172,288; excludes unused fc2 and layer_norm; loaded model has 10,435,456"
+    },
+    "Logitech AI SERAB BYOL-S": {
+      "parameters_m": 5.3,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "OpenL3": {
+      "parameters_m": 4.7,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "RedRice EfficientNet-B2": {
+      "parameters_m": 7.7,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "Soundsensing YAMNet": {
+      "parameters_m": 3.8,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "Stellenbosch LSL DBERT": {
+      "parameters_m": 316.8,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "wav2vec2": {
+      "parameters_m": 315.4,
+      "parameter_source": "https://arxiv.org/pdf/2203.03022#page=25",
+      "parameter_basis": "Paper Table 3, rounded model count; minimal inference graph not independently audited"
+    },
+    "CP-JKU mn40_as (e1+l+all_se)": {
+      "parameters_m": 68.427303,
+      "parameter_source": "https://github.com/fschmid56/EfficientAT_HEAR/tree/738e57daca70f2762f84f1af481c46dd8b7ebfe5",
+      "parameter_basis": "Counted get_model(width_mult=4.0 or 0.4, pretrained_name=None), 527 output classes; includes classification head because logits are part of the embedding"
+    },
+    "CP-JKU mn04_as (e1+l)": {
+      "parameters_m": 0.983599,
+      "parameter_source": "https://github.com/fschmid56/EfficientAT_HEAR/tree/738e57daca70f2762f84f1af481c46dd8b7ebfe5",
+      "parameter_basis": "Counted get_model(width_mult=4.0 or 0.4, pretrained_name=None), 527 output classes; includes classification head because logits are part of the embedding"
+    },
+    "RedRice ced_mini": {
+      "parameters_m": 9.6,
+      "parameter_source": "https://github.com/RicherMans/CED/blob/4b2149dc9ba1ed25c6348083f82dba03f00a5022/README.md",
+      "parameter_basis": "Author-reported student model count, rounded; teacher excluded; exact head-stripped count not independently audited"
+    },
+    "RedRice ced_small": {
+      "parameters_m": 22,
+      "parameter_source": "https://github.com/RicherMans/CED/blob/4b2149dc9ba1ed25c6348083f82dba03f00a5022/README.md",
+      "parameter_basis": "Author-reported student model count, rounded; teacher excluded; exact head-stripped count not independently audited"
+    },
+    "RedRice ced_base": {
+      "parameters_m": 86,
+      "parameter_source": "https://github.com/RicherMans/CED/blob/4b2149dc9ba1ed25c6348083f82dba03f00a5022/README.md",
+      "parameter_basis": "Author-reported student model count, rounded; teacher excluded; exact head-stripped count not independently audited"
+    }
+  },
+  "source_sha256": "caf6938fc9734a062ac0689ee28ecba4ed97e4b8c874e87c3f591b7cd35b1f2b",
+  "snapshot_normalization": "Added final newline; all source fields unchanged."
+}

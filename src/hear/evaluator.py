@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+
+import errno
 import hashlib
 import json
 import logging
@@ -7,6 +9,7 @@ import shutil
 from pathlib import Path
 from statistics import fmean, stdev
 from typing import Any, Mapping, Sequence
+from uuid import uuid4
 
 import torch
 from rich.console import Console
@@ -16,6 +19,7 @@ from src.hear.artifacts import load_hear_manifest
 from src.hear.audio import HearAudioPreprocessor
 from src.hear.download import PinnedHearDownloader
 from src.hear.model import ArtifactEmbeddingModel
+from src.hear.probe import estimate_probe_workspace
 from src.hear.probe import build_official_grid
 from src.hear.probe import evaluate_task
 from src.hear.probe import validate_module_device
@@ -33,6 +37,7 @@ from src.hear.reporting import print_score_tables
 from src.hear.reporting import report_payload
 from src.hear.reporting import write_score_table
 from src.hear.results import build_result_identity
+from src.hear.task_embeddings import AudioPreparationPool
 from src.hear.task_embeddings import extract_task_embeddings
 
 log = logging.getLogger(__name__)
@@ -156,6 +161,32 @@ def _load_persisted_results(
     return task_results, dataset_manifests, task_runtime
 
 
+def _remove_embedding_cache(cache_path: Path) -> None:
+    """Retire generated embeddings without letting cleanup discard probe results."""
+
+    cleanup_path = cache_path
+    try:
+        # Remove the cache from lookup before recursive deletion. If deletion
+        # fails partway through, a surviving manifest must not advertise a
+        # partially deleted cache as reusable on the next evaluation.
+        retired_path = cache_path.with_name(
+            f".{cache_path.name}.deleting-{uuid4().hex}"
+        )
+        cache_path.rename(retired_path)
+        cleanup_path = retired_path
+        shutil.rmtree(cleanup_path)
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        log.warning(
+            "Could not remove generated HEAR embeddings at %s: %s. "
+            "Evaluation will continue; remove this directory manually once "
+            "no evaluations are running.",
+            cleanup_path,
+            error,
+        )
+
+
 def _remove_completed_embedding_caches(
     cache_root: Path,
     completed_task_ids: Sequence[str],
@@ -167,14 +198,24 @@ def _remove_completed_embedding_caches(
                 "Removing persisted embeddings for completed HEAR task %s",
                 task_id,
             )
-            shutil.rmtree(completed_cache)
+            _remove_embedding_cache(completed_cache)
+
+
+def _remove_empty_cache_directory(path: Path) -> None:
+    try:
+        path.rmdir()
+    except OSError as error:
+        # A directory can gain entries after an emptiness check. Asking the
+        # filesystem directly also handles retained embeddings without a scan.
+        if error.errno not in {errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST}:
+            log.warning(
+                "Could not remove empty HEAR cache directory %s: %s", path, error
+            )
 
 
 def _remove_empty_cache_roots(cache_root: Path) -> None:
-    if cache_root.is_dir() and not any(cache_root.iterdir()):
-        cache_root.rmdir()
-    if cache_root.parent.is_dir() and not any(cache_root.parent.iterdir()):
-        cache_root.parent.rmdir()
+    _remove_empty_cache_directory(cache_root)
+    _remove_empty_cache_directory(cache_root.parent)
 
 
 def _write_json_atomic(path: Path, value: Mapping[str, Any]) -> None:
@@ -318,8 +359,8 @@ def _log_wandb(
     run = wandb.init(
         project="HEAR",
         id=wandb_id,
-        name=result_id,
-        group=experiment_name,
+        name=result_id[:128],
+        group=experiment_name[:128],
         mode=mode,
         resume=resume,
         allow_val_change=True,
@@ -364,6 +405,13 @@ def run_hear_evaluation(
     confirm_full_download: bool = False,
     wandb_mode: str = "offline",
     console: Console | None = None,
+    probe_gpu_cache: bool = True,
+    probe_max_gpu_cache_gb: float = 0.0,
+    retain_embeddings: bool = False,
+    resume_probes: bool = True,
+    keep_encoder_on_device: bool = False,
+    extraction_async_write: bool = True,
+    progress_interval_seconds: float = 0.2,
 ) -> Path:
     selected_tasks = _select_tasks(tasks, confirm_full_download)
     selected_console = console or Console()
@@ -426,6 +474,12 @@ def run_hear_evaluation(
             "load_probe_data_in_memory": load_probe_data_in_memory,
             "probe_max_ram_cache_gb": probe_max_ram_cache_gb,
             "probe_pin_memory": probe_pin_memory,
+            "probe_gpu_cache": probe_gpu_cache,
+            "probe_max_gpu_cache_gb": probe_max_gpu_cache_gb,
+            "retain_embeddings": retain_embeddings,
+            "resume_probes": resume_probes,
+            "keep_encoder_on_device": keep_encoder_on_device,
+            "extraction_async_write": extraction_async_write,
         },
     }
     evaluation_fingerprint = _sha256_json(
@@ -442,7 +496,8 @@ def run_hear_evaluation(
     )
 
     cache_root = hear_root / "cache" / "embeddings" / result_id
-    _remove_completed_embedding_caches(cache_root, list(task_results))
+    if not retain_embeddings:
+        _remove_completed_embedding_caches(cache_root, list(task_results))
 
     missing_tasks = [
         task_id for task_id in selected_tasks if task_id not in task_results
@@ -469,105 +524,143 @@ def run_hear_evaluation(
             manifest,
             extraction_preset=extraction_preset,
         )
-        for task_id in missing_tasks:
-            task_spec = TASKS[task_id]
-            task_cache = cache_root / task_id
-            component_results: dict[str, dict[str, Any]] = {}
-            component_paths = _task_component_paths(task_spec, task_paths[task_id])
-            for component_path in component_paths:
-                component_name = (
-                    component_path.name if task_spec.components else task_id
-                )
-                component_cache = (
-                    task_cache / component_name if task_spec.components else task_cache
-                )
-                log.info("Extracting HEAR embeddings for %s", component_name)
-                adapter.to(selected_device)
-                validate_module_device(adapter, selected_device, role="encoder")
-                with EmbeddingProgressRenderer(selected_console) as extraction_progress:
-                    extracted = extract_task_embeddings(
-                        task_path=component_path,
-                        cache_dir=component_cache,
-                        model=model,
-                        preprocessor=preprocessor,
-                        extraction_preset=extraction_preset,
-                        artifact_fingerprint=(
-                            f"{manifest['weights']['sha256']}:"
-                            f"{_sha256_json(dataset_manifests[task_id])}"
-                        ),
-                        progress_callback=extraction_progress.update,
-                        num_workers=extraction_workers,
-                        prefetch_factor=extraction_prefetch_factor,
+        with AudioPreparationPool(preprocessor, extraction_workers) as audio_pool:
+            for task_id in missing_tasks:
+                task_spec = TASKS[task_id]
+                task_cache = cache_root / task_id
+                component_results: dict[str, dict[str, Any]] = {}
+                component_paths = _task_component_paths(task_spec, task_paths[task_id])
+                for component_path in component_paths:
+                    component_name = (
+                        component_path.name if task_spec.components else task_id
                     )
-                # Encoder and probe never occupy accelerator memory together.
-                adapter.to("cpu")
+                    component_cache = (
+                        task_cache / component_name
+                        if task_spec.components
+                        else task_cache
+                    )
+                    log.info("Extracting HEAR embeddings for %s", component_name)
+                    adapter.to(selected_device)
+                    validate_module_device(adapter, selected_device, role="encoder")
+                    with EmbeddingProgressRenderer(
+                        selected_console, min_interval=progress_interval_seconds
+                    ) as extraction_progress:
+                        extracted = extract_task_embeddings(
+                            task_path=component_path,
+                            cache_dir=component_cache,
+                            model=model,
+                            preprocessor=preprocessor,
+                            extraction_preset=extraction_preset,
+                            artifact_fingerprint=(
+                                f"{manifest['weights']['sha256']}:"
+                                f"{_sha256_json(dataset_manifests[task_id])}"
+                            ),
+                            progress_callback=extraction_progress.update,
+                            num_workers=extraction_workers,
+                            prefetch_factor=extraction_prefetch_factor,
+                            audio_pool=audio_pool,
+                            async_write=extraction_async_write,
+                        )
+                    validate_task_metadata(
+                        task_spec,
+                        extracted.metadata,
+                        component=bool(task_spec.components),
+                    )
+                    probe_grid = build_official_grid(
+                        grid_points=grid_points,
+                        metadata=extracted.metadata,
+                    )
+                    # Keep a small encoder resident when the probe workspace still fits.
+                    keep_resident = (
+                        keep_encoder_on_device and selected_device.type == "cuda"
+                    )
+                    if keep_resident:
+                        free_memory, _ = torch.cuda.mem_get_info(selected_device)
+                        first_split = next(iter(extracted.splits.values()))
+                        workspace = estimate_probe_workspace(
+                            probe_grid,
+                            first_split.embeddings.shape[1],
+                            first_split.targets.shape[1],
+                            max_parallel=max_parallel_probes,
+                            minimum_bytes=probe_min_gpu_memory_per_worker_mb * 1024**2,
+                        )
+                        keep_resident = (
+                            free_memory
+                            > probe_gpu_memory_reserve_mb * 1024**2 + workspace
+                        )
+                    if not keep_resident:
+                        adapter.to("cpu")
+                        if selected_device.type == "cuda":
+                            torch.cuda.empty_cache()
+                    with ProbeProgressRenderer(
+                        selected_console, min_interval=progress_interval_seconds
+                    ) as probe_progress:
+                        component_results[component_name] = evaluate_task(
+                            metadata=extracted.metadata,
+                            label_to_idx=extracted.label_to_idx,
+                            splits=extracted.splits,
+                            target_events_by_split=extracted.target_events_by_split,
+                            device=selected_device,
+                            probe_configs=probe_grid,
+                            embedding_path=component_cache,
+                            progress_callback=probe_progress.update,
+                            progress_name=f"{component_name} [{selected_device_label}]",
+                            max_parallel_probes=max_parallel_probes,
+                            gpu_memory_reserve_bytes=probe_gpu_memory_reserve_mb
+                            * 1024**2,
+                            min_gpu_memory_per_worker_bytes=(
+                                probe_min_gpu_memory_per_worker_mb * 1024**2
+                            ),
+                            load_data_in_memory=load_probe_data_in_memory,
+                            max_ram_cache_bytes=int(probe_max_ram_cache_gb * 1024**3),
+                            pin_memory=probe_pin_memory,
+                            gpu_cache=probe_gpu_cache,
+                            max_gpu_cache_bytes=int(probe_max_gpu_cache_gb * 1024**3),
+                            checkpoint_dir=(
+                                output_dir
+                                / "probe-checkpoints"
+                                / task_id
+                                / component_name
+                            )
+                            if resume_probes
+                            else None,
+                            resume_fingerprint=extracted.cache_fingerprint,
+                        )
+                    del extracted
+                    # Retention only concerns generated embeddings; source audio is preserved.
+                    if not retain_embeddings:
+                        _remove_embedding_cache(component_cache)
+
+                if task_spec.components:
+                    task_results[task_id] = _combine_component_results(
+                        component_results,
+                        embedding_path=task_cache,
+                    )
+                else:
+                    task_results[task_id] = component_results[task_id]
+                task_result_path = (
+                    output_dir / f"{result_id}__{task_id}__test.predicted-scores.json"
+                )
+                _write_json_atomic(task_result_path, task_results[task_id])
+                task_runtime[task_id] = evaluation_configuration["runtime"]
                 if selected_device.type == "cuda":
                     torch.cuda.empty_cache()
-                validate_task_metadata(
-                    task_spec,
-                    extracted.metadata,
-                    component=bool(task_spec.components),
+                _remove_empty_cache_directory(task_cache)
+                completed_task_ids.append(task_id)
+                _write_json_atomic(
+                    resume_path,
+                    {
+                        "evaluation_fingerprint": evaluation_fingerprint,
+                        "completed_tasks": completed_task_ids,
+                        "dataset_manifests": dataset_manifests,
+                        "task_runtime": task_runtime,
+                    },
                 )
-                probe_grid = build_official_grid(
-                    grid_points=grid_points,
-                    metadata=extracted.metadata,
-                )
-                with ProbeProgressRenderer(selected_console) as probe_progress:
-                    component_results[component_name] = evaluate_task(
-                        metadata=extracted.metadata,
-                        label_to_idx=extracted.label_to_idx,
-                        splits=extracted.splits,
-                        target_events_by_split=extracted.target_events_by_split,
-                        device=selected_device,
-                        probe_configs=probe_grid,
-                        embedding_path=component_cache,
-                        progress_callback=probe_progress.update,
-                        progress_name=f"{component_name} [{selected_device_label}]",
-                        max_parallel_probes=max_parallel_probes,
-                        gpu_memory_reserve_bytes=probe_gpu_memory_reserve_mb * 1024**2,
-                        min_gpu_memory_per_worker_bytes=(
-                            probe_min_gpu_memory_per_worker_mb * 1024**2
-                        ),
-                        load_data_in_memory=load_probe_data_in_memory,
-                        max_ram_cache_bytes=int(probe_max_ram_cache_gb * 1024**3),
-                        pin_memory=probe_pin_memory,
-                    )
-                del extracted
-                # Completed embeddings are always generated intermediates. The
-                # downloaded 48 kHz task beneath tasks/ is never removed.
-                shutil.rmtree(component_cache)
 
-            if task_spec.components:
-                task_results[task_id] = _combine_component_results(
-                    component_results,
-                    embedding_path=task_cache,
-                )
-            else:
-                task_results[task_id] = component_results[task_id]
-            task_result_path = (
-                output_dir / f"{result_id}__{task_id}__test.predicted-scores.json"
-            )
-            _write_json_atomic(task_result_path, task_results[task_id])
-            task_runtime[task_id] = evaluation_configuration["runtime"]
             if selected_device.type == "cuda":
                 torch.cuda.empty_cache()
-            if task_cache.is_dir():
-                task_cache.rmdir()
-            completed_task_ids.append(task_id)
-            _write_json_atomic(
-                resume_path,
-                {
-                    "evaluation_fingerprint": evaluation_fingerprint,
-                    "completed_tasks": completed_task_ids,
-                    "dataset_manifests": dataset_manifests,
-                    "task_runtime": task_runtime,
-                },
-            )
-
-        if selected_device.type == "cuda":
-            torch.cuda.empty_cache()
-        del model
-        del adapter
+            del model
+            del adapter
 
     _remove_empty_cache_roots(cache_root)
 

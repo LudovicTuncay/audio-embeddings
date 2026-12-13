@@ -1,0 +1,11 @@
+# @package _global_
+defaults:
+  - /experiment/best_rq_2_3/residuals/vit_b_200k
+  - _self_
+
+run_name_prefix: best-rq-2-3-vit-b-dca
+model:
+  net:
+    encoder:
+      residual_type: dca
+      dca_history: 4

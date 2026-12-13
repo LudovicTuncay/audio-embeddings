@@ -1,0 +1,21 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_3/candidates/loops/baseline
+  - _self_
+
+# The same 200k WSD baseline, plus SIGReg on mean-pooled visible encoder tokens.
+# Reuse the existing SIGReg-capable module without grouped targets or registers.
+tags: [audioset, best-rq-2.3-candidate, sigreg, pooled, muon, lr2e-4, wsd, corrected-ce, 200k]
+run_name_prefix: best-rq-2-3-candidate-sigreg-pooled-muon-wsd
+
+model:
+  _target_: src.models.best_rq3_candidate_module.BestRQ3CandidateModule
+  sigreg:
+    weight: 0.02
+    "on": [clip]
+    num_slices: 256
+
+trainer:
+  # DDP is supported; cross-microbatch SIGReg statistics are not implemented.
+  accumulate_grad_batches: 1

@@ -1,0 +1,16 @@
+# @package _global_
+defaults:
+  - /experiment/best_rq_2_3/scaling/vit_b
+  - _self_
+run_name_prefix: best-rq-2-3-scaling-vit-l-muon-emeans8k-wsd
+experiment_batch_size: 64
+trainer:
+  accumulate_grad_batches: 4
+model:
+  net:
+    patch_embed:
+      embed_dim: 1024
+    encoder:
+      embed_dim: 1024
+      depth: 24
+      num_heads: 16

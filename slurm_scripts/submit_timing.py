@@ -66,13 +66,11 @@ def resolve_qos_and_max_time(
     qos = select_qos(slurm_time_td)
     buffer_time = timedelta(minutes=buffer_minutes)
 
-    if slurm_time_td > buffer_time:
-        max_time_td = slurm_time_td - buffer_time
-    else:
-        print(
-            f"Warning: Requested time {time_str} is less than buffer ({buffer_minutes}m). Using full time."
+    if buffer_minutes < 0 or buffer_time >= slurm_time_td:
+        raise ValueError(
+            "Shutdown buffer must be nonnegative and shorter than the allocation"
         )
-        max_time_td = slurm_time_td
+    max_time_td = slurm_time_td - buffer_time
 
     return qos, format_timedelta(max_time_td)
 

@@ -1,0 +1,17 @@
+# @package _global_
+
+# ViT-H encoder; the predictor follows the encoder width (see default.yaml).
+defaults:
+  - /experiment/best_rq_2_2/audioset_200k/default
+  - _self_
+
+tags: ["audioset", "best-rq-2.2", "hmlp", "mask-0.8", "bf16", "cosine", "200k", "vit-h", "cluster GPU"]
+
+model:
+  net:
+    patch_embed:
+      embed_dim: 1280
+    encoder:
+      embed_dim: 1280
+      depth: 32
+      num_heads: 16

@@ -14,7 +14,7 @@ experiment_num_workers: ${oc.decode:${oc.env:SLURM_CPUS_PER_TASK,8}}
 trainer:
   max_steps: 200000
   # Streaming mixtures have no epoch boundary. Validate by training batches.
-  val_check_interval: 5000
+  val_check_interval: 10000
   check_val_every_n_epoch: null
 
 logger:

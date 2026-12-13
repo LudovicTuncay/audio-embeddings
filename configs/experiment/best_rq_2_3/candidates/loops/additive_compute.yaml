@@ -1,0 +1,15 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_3/candidates/loops/additive
+  - _self_
+
+tags: [audioset, best-rq-2.3-candidate, loops, additive, matched-compute, muon, lr2e-4, wsd, corrected-ce]
+run_name_prefix: best-rq-2-3-candidate-loop-additive-compute-muon-wsd
+
+trainer:
+  # Rounded control: 99.06% of baseline model FLOPs; ideal match is 151427 steps.
+  max_steps: 150000
+
+loop_control:
+  budget: matched_compute

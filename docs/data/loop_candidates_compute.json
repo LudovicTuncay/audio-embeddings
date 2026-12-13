@@ -1,0 +1,153 @@
+{
+  "torch": "2.14.1+cu130",
+  "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER",
+  "precision": "bf16-mixed",
+  "input_seconds": 10,
+  "input_samples": 160000,
+  "batch_size": 1,
+  "baseline_steps": 200000,
+  "global_batch_size": 256,
+  "scope": "Eager model forward + backward FLOPs; optimizer and uncounted elementwise operations excluded",
+  "experiments": [
+    {
+      "experiment": "best_rq_2_3/candidates/loops/baseline",
+      "trainable_parameters": 120763776,
+      "training_flops_per_sample": 41865863424,
+      "encoder_training_flops_per_sample": 13337026560,
+      "encoder_parameters": 84956928,
+      "encoder_depth": 12,
+      "encoder_passes": 1,
+      "inference_flops_per_sample": 23148757248,
+      "inference_shape": [
+        1,
+        128,
+        768
+      ],
+      "matched_steps": 200000,
+      "training_compute_ratio": 1.0,
+      "encoder_training_compute_ratio": 1.0,
+      "ideal_matched_steps": 200000,
+      "matched_budget_ratio": 1.0
+    },
+    {
+      "experiment": "best_rq_2_3/candidates/loops/plain",
+      "trainable_parameters": 120763776,
+      "training_flops_per_sample": 55202889984,
+      "encoder_training_flops_per_sample": 26674053120,
+      "encoder_parameters": 84956928,
+      "encoder_depth": 12,
+      "encoder_passes": 2,
+      "inference_flops_per_sample": 45496008960,
+      "inference_shape": [
+        1,
+        128,
+        768
+      ],
+      "matched_steps": 150000,
+      "training_compute_ratio": 1.3185656635079555,
+      "encoder_training_compute_ratio": 2.0,
+      "ideal_matched_steps": 151679,
+      "matched_budget_ratio": 0.9889242476309665
+    },
+    {
+      "experiment": "best_rq_2_3/candidates/loops/additive",
+      "trainable_parameters": 121353600,
+      "training_flops_per_sample": 55294902528,
+      "encoder_training_flops_per_sample": 26766065664,
+      "encoder_parameters": 85546752,
+      "encoder_depth": 12,
+      "encoder_passes": 2,
+      "inference_flops_per_sample": 45647003904,
+      "inference_shape": [
+        1,
+        128,
+        768
+      ],
+      "matched_steps": 150000,
+      "training_compute_ratio": 1.3207634575213771,
+      "encoder_training_compute_ratio": 2.006899029823931,
+      "ideal_matched_steps": 151427,
+      "matched_budget_ratio": 0.9905725931410329
+    },
+    {
+      "experiment": "best_rq_2_3/candidates/loops/gated",
+      "trainable_parameters": 121943424,
+      "training_flops_per_sample": 55386915072,
+      "encoder_training_flops_per_sample": 26858078208,
+      "encoder_parameters": 86136576,
+      "encoder_depth": 12,
+      "encoder_passes": 2,
+      "inference_flops_per_sample": 45797998848,
+      "inference_shape": [
+        1,
+        128,
+        768
+      ],
+      "matched_steps": 150000,
+      "training_compute_ratio": 1.3229612515347988,
+      "encoder_training_compute_ratio": 2.013798059647862,
+      "ideal_matched_steps": 151176,
+      "matched_budget_ratio": 0.9922209386510992
+    },
+    {
+      "experiment": "best_rq_2_3/candidates/loops/plain_depth_compute",
+      "trainable_parameters": 78285696,
+      "training_flops_per_sample": 41865863424,
+      "encoder_training_flops_per_sample": 13337026560,
+      "encoder_parameters": 42478848,
+      "encoder_depth": 6,
+      "encoder_passes": 2,
+      "inference_flops_per_sample": 23148757248,
+      "inference_shape": [
+        1,
+        128,
+        768
+      ],
+      "matched_steps": 200000,
+      "training_compute_ratio": 1.0,
+      "encoder_training_compute_ratio": 1.0,
+      "ideal_matched_steps": 200000,
+      "matched_budget_ratio": 1.0
+    },
+    {
+      "experiment": "best_rq_2_3/candidates/loops/additive_depth_compute",
+      "trainable_parameters": 78875520,
+      "training_flops_per_sample": 41957875968,
+      "encoder_training_flops_per_sample": 13429039104,
+      "encoder_parameters": 43068672,
+      "encoder_depth": 6,
+      "encoder_passes": 2,
+      "inference_flops_per_sample": 23299752192,
+      "inference_shape": [
+        1,
+        128,
+        768
+      ],
+      "matched_steps": 200000,
+      "training_compute_ratio": 1.0021977940134217,
+      "encoder_training_compute_ratio": 1.006899029823931,
+      "ideal_matched_steps": 199561,
+      "matched_budget_ratio": 1.0021977940134217
+    },
+    {
+      "experiment": "best_rq_2_3/candidates/loops/gated_depth_compute",
+      "trainable_parameters": 79465344,
+      "training_flops_per_sample": 42049888512,
+      "encoder_training_flops_per_sample": 13521051648,
+      "encoder_parameters": 43658496,
+      "encoder_depth": 6,
+      "encoder_passes": 2,
+      "inference_flops_per_sample": 23450747136,
+      "inference_shape": [
+        1,
+        128,
+        768
+      ],
+      "matched_steps": 200000,
+      "training_compute_ratio": 1.0043955880268436,
+      "encoder_training_compute_ratio": 1.013798059647862,
+      "ideal_matched_steps": 199124,
+      "matched_budget_ratio": 1.0043955880268436
+    }
+  ]
+}

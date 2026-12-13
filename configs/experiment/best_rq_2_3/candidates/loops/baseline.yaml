@@ -1,0 +1,53 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_2/audioset_200k/default
+  - /whitening: balanced_audioset
+  - _self_
+
+# A fresh corrected-CE control. The historical Muon run used ordinary CE.
+# Keep BEST-RQ-2.2's masked-only objective; do not inherit 2.3 context loss.
+tags: [audioset, best-rq-2.3-candidate, loops, baseline, muon, lr2e-4, wsd, corrected-ce, 200k]
+run_name_prefix: best-rq-2-3-candidate-loop-baseline-muon-wsd
+
+model:
+  # Fixed warmup keeps the 150k and 200k trajectories identical before cooldown.
+  final_lr_ratio: 0.001
+  lr_scheduler:
+    type: warmup_stable_decay
+    warmup_steps: 10000
+    decay_start_pct: 0.9
+  optimizer:
+    _target_: src.utils.optimizers.build_optimizer
+    _partial_: true
+    name: muon
+    lr: 2e-4
+    adamw:
+      lr: 2e-4
+      weight_decay: 0.05
+      fused: true
+    muon:
+      lr: 2e-4
+      weight_decay: 0.05
+      momentum: 0.95
+      adjust_lr_fn: match_rms_adamw
+      fused: true
+      compile_update: true
+  criterion:
+    _target_: src.models.components.corrected_cross_entropy.CorrectedCrossEntropyLoss
+    _partial_: true
+    reduction: mean
+  target_loss:
+    mode: hard
+  net:
+    encoder:
+      num_passes: 1
+      feedback: plain
+
+loop_control:
+  budget: fixed_steps
+  baseline_steps: 200000
+  compute_steps: 150000
+  # Final-pass supervision only; one predictor evaluation per batch.
+  supervision: final_pass
+  compute_scope: model_forward_backward_flops

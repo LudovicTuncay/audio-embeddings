@@ -32,7 +32,7 @@ replacements:
       - docs/**
       - configs/**/*.yaml
       - configs/**/*.yml
-  - pattern: /lustre/fswork/projects/rech/ojz/umz91bs/audio-embeddings/data/YT-Temporal-1B/
+  - pattern: /lustre/fswork/projects/rech/[^/]+/[^/]+/audio-embeddings/data/YT-Temporal-1B/
     replacement: /path/to/yt1b/
     path_globs:
       - scripts/clean_yt1b_corrupted_audio.py

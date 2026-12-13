@@ -1,0 +1,26 @@
+# @package _global_
+
+# Magnitude and phase of the complex log-mel as separate inputs, one target group
+# each: the magnitude codebook and a phase-derivative (instantaneous-frequency-like)
+# codebook, with independent quantizers and output heads.
+defaults:
+  - /experiment/best_rq_3_candidate/default
+  - _self_
+
+run_name_prefix: best-rq-3-candidate-polar
+
+model:
+  net:
+    spectrogram:
+      channels: [complex_mel_magnitude, complex_mel_phase, complex_mel_phase_delta]
+  targets:
+    - name: magnitude
+      channels: [complex_mel_magnitude]
+      quantizer:
+        type: fitted
+        artifact_path: ${oc.env:BEST_RQ3C_MAGNITUDE_ARTIFACT,${paths.root_dir}/artifacts/codebooks/best_rq3c_complex_mel_magnitude_128x4_kmeans_2m.pt}
+    - name: phase_delta
+      channels: [complex_mel_phase_delta]
+      quantizer:
+        type: fitted
+        artifact_path: ${oc.env:BEST_RQ3C_PHASE_DELTA_ARTIFACT,${paths.root_dir}/artifacts/codebooks/best_rq3c_complex_mel_phase_delta_128x4_kmeans_2m.pt}

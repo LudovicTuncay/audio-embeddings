@@ -4,6 +4,9 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from collections.abc import Mapping
+from typing import Any
 
 import torch
 from lightning.pytorch.callbacks import Callback
@@ -23,6 +26,9 @@ def _sha256(path: Path) -> str:
 def convert_checkpoint_to_safetensors(
     checkpoint_path: Path,
     safetensors_path: Path | None = None,
+    *,
+    whitening_config: Mapping[str, Any] | None = None,
+    device: torch.device | None = None,
 ) -> Path:
     """Convert a Lightning checkpoint to a weights-only safetensors file."""
 
@@ -44,18 +50,34 @@ def convert_checkpoint_to_safetensors(
         if isinstance(value, torch.Tensor)
     }
 
+    # Release the full optimizer state before constructing the calibration encoder.
+    del checkpoint, state_dict
+
+    if whitening_config is not None:
+        from src.utils.embedding_whitening import fit_checkpoint_whitening
+
+        weights, fit_metadata = fit_checkpoint_whitening(
+            whitening_config, clean_state_dict, device or torch.device("cpu")
+        )
+        clean_state_dict.update(weights)
+        metadata.update(fit_metadata)
+
     safetensors_path.parent.mkdir(parents=True, exist_ok=True)
-    save_file(clean_state_dict, safetensors_path, metadata=metadata)
-    sidecar = {
-        **metadata,
-        "checkpoint_filename": checkpoint_path.name,
-        "checkpoint_sha256": _sha256(checkpoint_path),
-        "safetensors_filename": safetensors_path.name,
-        "safetensors_sha256": _sha256(safetensors_path),
-    }
-    Path(f"{safetensors_path}.provenance.json").write_text(
-        json.dumps(sidecar, indent=2, sort_keys=True) + "\n"
-    )
+    # WSD uses the presence of the weights file as its completion marker.
+    with TemporaryDirectory(dir=safetensors_path.parent) as staging_dir:
+        staged = Path(staging_dir) / safetensors_path.name
+        staged_sidecar = staged.with_suffix(".safetensors.provenance.json")
+        save_file(clean_state_dict, staged, metadata=metadata)
+        sidecar = {
+            **metadata,
+            "checkpoint_filename": checkpoint_path.name,
+            "checkpoint_sha256": _sha256(checkpoint_path),
+            "safetensors_filename": safetensors_path.name,
+            "safetensors_sha256": _sha256(staged),
+        }
+        staged_sidecar.write_text(json.dumps(sidecar, indent=2, sort_keys=True) + "\n")
+        staged_sidecar.replace(Path(f"{safetensors_path}.provenance.json"))
+        staged.replace(safetensors_path)
     return safetensors_path
 
 

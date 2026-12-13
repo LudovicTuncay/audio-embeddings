@@ -1,4 +1,5 @@
 # ruff: noqa: E402
+import hashlib
 import sys
 from types import SimpleNamespace
 
@@ -115,9 +116,23 @@ def test_wandb_logging_is_metric_only_and_offline(monkeypatch, tmp_path) -> None
     assert location == tmp_path / "wandb" / "offline-run-test"
 
 
+@pytest.mark.parametrize(
+    ("result_id", "experiment_name"),
+    [
+        ("experiment__step-1-12345678__native_one_phase", "experiment"),
+        ("r" * 127, "e" * 127),
+        ("r" * 128, "e" * 128),
+        ("r" * 129, "experiment"),
+        ("result", "e" * 129),
+        ("r" * 200 + "first", "e" * 200),
+        ("r" * 200 + "second", "e" * 200),
+    ],
+)
 def test_wandb_online_mode_resumes_the_stable_evaluation_run(
     monkeypatch,
     tmp_path,
+    result_id,
+    experiment_name,
 ) -> None:
     rows = build_metric_rows(_task_results())
     aggregates = primary_aggregates(rows)
@@ -145,8 +160,8 @@ def test_wandb_online_mode_resumes_the_stable_evaluation_run(
 
     location = _log_wandb(
         mode="online",
-        result_id="experiment__step-1-12345678__native_one_phase",
-        experiment_name="experiment",
+        result_id=result_id,
+        experiment_name=experiment_name,
         output_dir=tmp_path,
         configuration={},
         rows=rows,
@@ -155,4 +170,11 @@ def test_wandb_online_mode_resumes_the_stable_evaluation_run(
 
     assert calls["mode"] == "online"
     assert calls["resume"] == "allow"
+    assert calls["name"] == result_id[:128]
+    assert calls["group"] == experiment_name[:128]
+    assert len(calls["name"]) <= 128
+    assert len(calls["group"]) <= 128
+    assert (
+        calls["id"] == f"hear-v2-{hashlib.sha256(result_id.encode()).hexdigest()[:16]}"
+    )
     assert location == "https://wandb.ai/team/HEAR/runs/test"

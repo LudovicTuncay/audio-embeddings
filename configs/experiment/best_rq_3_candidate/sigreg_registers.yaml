@@ -1,0 +1,21 @@
+# @package _global_
+
+# BEST-RQ-3 candidate with LeJEPA SIGReg on the encoder embeddings (the visible patch
+# embeddings and their mean, the clip embedding used by mean-pooled probes) and 4
+# register tokens in the encoder.
+# DDP is supported; gradient accumulation is not. Keep
+# trainer.accumulate_grad_batches=1 (or disable SIGReg with model.sigreg.weight=0).
+defaults:
+  - /experiment/best_rq_3_candidate/default
+  - _self_
+
+run_name_prefix: best-rq-3-candidate-sigreg-registers
+
+model:
+  sigreg:
+    weight: 0.02
+    "on": [tokens, clip]
+    num_slices: 256
+  net:
+    encoder:
+      num_registers: 4

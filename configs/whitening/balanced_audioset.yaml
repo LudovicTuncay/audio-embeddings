@@ -1,0 +1,6 @@
+# Fit both transforms on every row of the balanced training split.
+enabled: true
+data_path: ${paths.data_dir}/AudioSet/balanced_train_soxrhq.h5
+batch_size: 16
+ridge_factor: 0.1
+expected_clips: 21022

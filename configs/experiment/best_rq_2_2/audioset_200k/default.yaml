@@ -1,0 +1,23 @@
+# @package _global_
+
+# ViT-B on AudioSet for 200k steps: batch 256, BF16, 80% masking, and cosine
+# decay with 5% warmup. The width and time-resolution variants inherit this.
+defaults:
+  - /experiment/best_rq_2_2/scaling/vit_b
+  # Throughput settings (GPU resampling, compiled stem/loss, fused log-mel);
+  # same parameters and checkpoints. See configs/perf/throughput.yaml.
+  - /perf/throughput
+  - _self_
+
+tags: ["audioset", "best-rq-2.2", "hmlp", "mask-0.8", "bf16", "cosine", "200k", "cluster GPU"]
+
+trainer:
+  max_steps: 200000
+
+# 16 kHz copy of the training set next to the 32 kHz original: half the bytes
+# read per clip, and no resampling (scripts/resample_audioset.py,
+# docs/audioset-storage.txt). Row order is unchanged, so the silent-file CSV
+# still applies. Where only the original exists, override
+# data.train_h5=full_unbal_bal_train_wav.h5.
+data:
+  train_h5: full_unbal_bal_train_wav.16000hz.h5

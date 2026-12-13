@@ -1,0 +1,15 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_3/candidates/loops/gated
+  - _self_
+
+tags: [audioset, best-rq-2.3-candidate, loops, gated, matched-compute, muon, lr2e-4, wsd, corrected-ce]
+run_name_prefix: best-rq-2-3-candidate-loop-gated-compute-muon-wsd
+
+trainer:
+  # Rounded control: 99.22% of baseline model FLOPs; ideal match is 151176 steps.
+  max_steps: 150000
+
+loop_control:
+  budget: matched_compute

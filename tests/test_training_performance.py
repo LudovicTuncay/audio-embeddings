@@ -46,6 +46,32 @@ def test_selective_compile_keeps_preprocessing_eager(
     ]
 
 
+@pytest.mark.parametrize(
+    "mask_ratio, dynamic", [([0.8, 0.8], False), ([0.6, 0.9], True)]
+)
+def test_auto_compilation_policy_preserves_ranged_mask_support(
+    monkeypatch, mask_ratio, dynamic
+):
+    net = _make_tiny_best_rq22_net()
+    net["masking"]["mask_ratio"] = mask_ratio
+    module = BestRQ22Module(
+        optimizer=functools.partial(torch.optim.AdamW, lr=1e-3),
+        net=net,
+        compile=True,
+        compile_modules=["encoder", "predictor"],
+        compile_options={"dynamic": "auto", "mode": "max-autotune"},
+    )
+    options = []
+
+    def fake_compile(child, **kwargs):
+        options.append(kwargs)
+        child._compiled_call_impl = child._call_impl
+
+    monkeypatch.setattr(torch.nn.Module, "compile", fake_compile)
+    module.setup("fit")
+    assert options == [{"dynamic": dynamic, "mode": "max-autotune"}] * 2
+
+
 def test_compilation_preserves_checkpoint_keys_and_gradients(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -225,9 +251,28 @@ def test_hmlp_recipes_enable_performance_settings(experiment: str) -> None:
         cfg = compose(config_name="train.yaml", overrides=[f"experiment={experiment}"])
 
     assert cfg.model.compile is True
-    assert list(cfg.model.compile_modules) == ["encoder", "predictor"]
+    if experiment.startswith("best_rq_2_3/"):
+        # BEST-RQ-2.3 recipes include configs/perf/throughput.yaml.
+        assert list(cfg.model.compile_modules) == [
+            "patch_embed",
+            "encoder",
+            "predictor",
+            "predictor_input_proj",
+            "rq_proj",
+        ]
+        assert cfg.model.compile_loss is True
+        assert cfg.model.net.spectrogram.fused_log_mel is True
+        assert cfg.data.gpu_resample is True
+    else:
+        assert list(cfg.model.compile_modules) == ["encoder", "predictor"]
     assert cfg.model.optimizer.fused is True
     assert cfg.data.persistent_workers is True
     assert list(cfg.data.return_keys) == ["waveform"]
     assert cfg.callbacks.safetensors.export_on_train_epoch_end is False
     assert cfg.callbacks.wandb_offline_checkpoint.save_on_train_epoch_end is False
+    assert cfg.callbacks.device_stats is None
+    if experiment != "xares/best_rq_2_2_hmlp":
+        assert cfg.model.train_metric_interval == 100
+        assert cfg.model.compile_options.dynamic == "auto"
+        assert cfg.data.train_drop_last is True
+        assert cfg.callbacks.throughput.every_n_steps == 100

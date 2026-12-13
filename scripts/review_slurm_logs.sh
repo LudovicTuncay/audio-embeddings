@@ -9,6 +9,22 @@ NEVER_DIR="$LOG_DIR/never"
 SYNCED_DIR="$LOG_DIR/synced"
 SINCE_SPEC=""
 CUTOFF_EPOCH=""
+DRY_RUN=0
+INCLUDE_SYNCED=0
+
+BOLD="" RESET="" DIM="" CYAN="" GREEN="" YELLOW="" RED=""
+if [[ -t 1 && -z "${NO_COLOR+x}" && "${TERM:-}" != "dumb" ]]; then
+  BOLD=$'\033[1m' RESET=$'\033[0m' DIM=$'\033[2m'
+  CYAN=$'\033[36m' GREEN=$'\033[32m' YELLOW=$'\033[33m' RED=$'\033[31m'
+fi
+
+section() {
+  printf '\n%s── %s %s────────────────────────────────────────%s\n' "$CYAN" "$1" "$DIM" "$RESET"
+}
+
+metric() {
+  printf '  %-24s %s%s%s\n' "$1" "$BOLD" "$2" "$RESET"
+}
 
 die() {
   echo "ERROR: $*" >&2
@@ -18,8 +34,8 @@ die() {
 usage() {
   cat <<'EOF'
 Usage:
-  uv run scripts/review_slurm_logs.sh [--since <window>]
-  bash scripts/review_slurm_logs.sh [--since <window>]
+  uv run scripts/review_slurm_logs.sh [options]
+  bash scripts/review_slurm_logs.sh [options]
 
 Options:
   --since <window>  Only review logs modified on or after the cutoff.
@@ -27,10 +43,16 @@ Options:
                     - relative durations such as 30m, 12h, 7d, 2w
                     - ISO timestamps such as 2026-04-14T00:00:00
   -h, --help        Show this help message.
+  --dry-run        Preview logs and sync targets without prompts or changes.
+  --include-synced Also review logs previously moved into logs/slurm/synced/.
 
 By default the whole ./logs/slurm/ folder is scanned.
 For WSD jobs, all stable and cooldown offline runs are discovered recursively
 and synced together after one confirmation.
+Every selected W&B run is retried even if it has a local .synced marker.
+Use --include-synced to recover logs archived by an older, faulty W&B sync.
+Press Enter to defer a run, or q to cancel before any changes are made.
+Color is enabled only in terminals; set NO_COLOR to disable it.
 EOF
 }
 
@@ -80,7 +102,7 @@ collect_log_files() {
   local log_dir="$1"
   local cutoff_epoch="$2"
 
-  python - "$log_dir" "$cutoff_epoch" <<'PY'
+  python - "$log_dir" "$cutoff_epoch" "$INCLUDE_SYNCED" <<'PY'
 from pathlib import Path
 import sys
 
@@ -89,7 +111,10 @@ cutoff_arg = sys.argv[2]
 cutoff_epoch = float(cutoff_arg) if cutoff_arg else None
 
 log_files = []
-for path in log_dir.iterdir():
+paths = list(log_dir.iterdir())
+if sys.argv[3] == "1" and (log_dir / "synced").is_dir():
+    paths.extend((log_dir / "synced").iterdir())
+for path in paths:
     if not path.is_file() or path.suffix != ".log":
         continue
     if cutoff_epoch is not None and path.stat().st_mtime < cutoff_epoch:
@@ -102,16 +127,17 @@ PY
 }
 
 prompt_sync_decision() {
-  local run_name="$1"
-  local sync_count="${2:-1}"
+  local sync_count="${1:-1}"
   local answer=""
   local normalized_answer=""
 
   while true; do
-    if [[ "$sync_count" -gt 1 ]]; then
-      read -r -p "Sync run ${run_name} (${sync_count} W&B sub-runs)? [s]ync/[v]never/[n]ot now: " answer
-    else
-      read -r -p "Sync run ${run_name}? [s]ync/[v]never/[n]ot now: " answer
+    printf '  %s[s]%s Sync %s run(s)   %s[n/Enter]%s Later   %s[v]%s Never   %s[q]%s Cancel\n  › ' \
+      "$GREEN" "$RESET" "$sync_count" "$DIM" "$RESET" "$YELLOW" "$RESET" "$DIM" "$RESET" >&2
+    if ! read -r answer; then
+      printf '\n  Input closed; leaving this log for later.\n' >&2
+      echo "not_now"
+      return 0
     fi
     normalized_answer="$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')"
     case "$normalized_answer" in
@@ -123,8 +149,12 @@ prompt_sync_decision() {
         echo "never"
         return 0
         ;;
-      n|not\ now|later|l)
+      ""|n|not\ now|later|l)
         echo "not_now"
+        return 0
+        ;;
+      q|quit)
+        echo "quit"
         return 0
         ;;
       *)
@@ -132,6 +162,45 @@ prompt_sync_decision() {
         ;;
     esac
   done
+}
+
+parse_sync_target() {
+  # Parse arguments as data; never execute a command copied from a log.
+  python - "$1" <<'PY'
+import shlex
+import sys
+
+command = sys.argv[1].split("wandb sync ", 1)[1].strip()
+try:
+    args = shlex.split(command)
+except ValueError:
+    raise SystemExit(1)
+value_options = {"--id", "--project", "-p", "--entity", "-e", "--job-type", "--job_type"}
+paths = []
+skip_value = False
+for arg in args:
+    if skip_value:
+        skip_value = False
+    elif arg in value_options:
+        skip_value = True
+    elif not arg.startswith("-"):
+        paths.append(arg)
+if len(paths) != 1 or skip_value:
+    raise SystemExit(1)
+print(paths[0])
+PY
+}
+
+archive_log() {
+  local log_file="$1" destination_dir="$2" destination=""
+  destination="$destination_dir/$(basename "$log_file")"
+  [[ "$log_file" != "$destination" ]] || return 0
+  if [[ -e "$destination" ]]; then
+    printf '  ERROR: Archive already exists: %s; keeping the original log.\n' "$destination" >&2
+    return 1
+  fi
+  mkdir -p "$destination_dir"
+  mv "$log_file" "$destination"
 }
 
 wsd_root_from_sync_target() {
@@ -213,6 +282,14 @@ while [[ $# -gt 0 ]]; do
       usage
       exit 0
       ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    --include-synced)
+      INCLUDE_SYNCED=1
+      shift
+      ;;
     *)
       die "Unknown argument: $1"
       ;;
@@ -232,9 +309,19 @@ if [[ -n "$SINCE_SPEC" ]]; then
 fi
 
 declare -a log_files=()
+# Collect before reading so a scanner error is not hidden by process substitution.
+log_listing="$(collect_log_files "$LOG_DIR" "$CUTOFF_EPOCH")" || die "Could not scan $LOG_DIR"
 while IFS= read -r log_file; do
+  [[ -n "$log_file" ]] || continue
   log_files+=("$log_file")
-done < <(collect_log_files "$LOG_DIR" "$CUTOFF_EPOCH")
+done <<< "$log_listing"
+
+section "SLURM RUN REVIEW"
+printf '  %s%s%s\n' "$DIM" "$LOG_DIR" "$RESET"
+printf '  %s logs · window: %s\n' "${#log_files[@]}" "${SINCE_SPEC:-all time}"
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  printf '  Preview only — no uploads or file moves.\n'
+fi
 
 if [[ ${#log_files[@]} -eq 0 ]]; then
   if [[ -n "$SINCE_SPEC" ]]; then
@@ -258,6 +345,7 @@ moved_to_never_count=0
 synced_count=0
 synced_wandb_count=0
 sync_failed_count=0
+unknown_count=0
 
 for log_file in "${log_files[@]}"; do
   reviewed_count=$((reviewed_count + 1))
@@ -266,31 +354,43 @@ for log_file in "${log_files[@]}"; do
   run_name="$(basename "${log_file%.log}")"
   tail_output="$(tail -n 10 "$log_file" | strip_ansi)"
 
-  sync_line="$(printf '%s\n' "$tail_output" | grep -F "wandb sync " | tail -n 1 || true)"
+  sync_line="$(strip_ansi < "$log_file" | grep -F "wandb sync " | tail -n 1 || true)"
   syncable=0
   failed=0
 
   if [[ -n "$sync_line" ]]; then
     syncable=1
     syncable_count=$((syncable_count + 1))
-  else
-    failed=1
   fi
 
-  if printf '%s\n' "$tail_output" | grep -Fq "srun: error:"; then
+  if grep -Eq 'srun: error:|Traceback \(most recent call last\):|Error executing job with overrides|CANCELLED.*DUE TO' "$log_file"; then
     failed=1
   fi
 
   if [[ "$failed" -eq 1 ]]; then
     failed_count=$((failed_count + 1))
-    echo "run ${run_name} failed. Check the logs at ${relative_path}"
+  fi
+
+  printf '\n  %s[%s/%s] %s%s\n' "$BOLD" "$reviewed_count" "${#log_files[@]}" "$run_name" "$RESET"
+  printf '  %sLog: %s%s\n' "$DIM" "$relative_path" "$RESET"
+  if [[ "$failed" -eq 1 ]]; then
+    printf '  %sFAILED — inspect the log; available run data can still be synced.%s\n' "$RED" "$RESET"
+    printf '%s\n' "$tail_output" | tail -n 4 | sed 's/^/    │ /'
+  elif [[ "$syncable" -eq 1 ]]; then
+    printf '  %sSYNC AVAILABLE%s\n' "$GREEN" "$RESET"
+  else
+    printf '  %sNO SYNC PATH — possibly still running or stopped before W&B finished.%s\n' "$YELLOW" "$RESET"
+    unknown_count=$((unknown_count + 1))
   fi
 
   if [[ "$syncable" -eq 0 ]]; then
     continue
   fi
 
-  sync_target="${sync_line#*wandb sync }"
+  if ! sync_target="$(parse_sync_target "$sync_line")"; then
+    printf '  Could not parse the sync command; leaving this log in place.\n' >&2
+    continue
+  fi
   sync_scope="$sync_target"
   wsd_root="$(wsd_root_from_sync_target "$sync_target" || true)"
   sync_target_count=1
@@ -301,9 +401,11 @@ for log_file in "${log_files[@]}"; do
       [[ -n "$discovered_target" ]] || continue
       sync_target_count=$((sync_target_count + 1))
     done < <(collect_sync_targets "$sync_scope")
-    echo "Detected WSD run ${run_name} with ${sync_target_count} W&B sub-runs."
+    printf '  WSD stages: %s W&B sub-runs\n' "$sync_target_count"
   fi
-  decision="$(prompt_sync_decision "$run_name" "$sync_target_count")"
+  printf '  Target: %s\n' "$sync_scope"
+  [[ "$DRY_RUN" -eq 0 ]] || continue
+  decision="$(prompt_sync_decision "$sync_target_count")"
 
   case "$decision" in
     sync)
@@ -318,45 +420,65 @@ for log_file in "${log_files[@]}"; do
     not_now)
       :
       ;;
+    quit)
+      printf '\nReview cancelled; no uploads or file moves were made.\n'
+      exit 0
+      ;;
   esac
 done
 
 if [[ ${#never_logs[@]} -gt 0 ]]; then
   mkdir -p "$NEVER_DIR"
   for log_file in "${never_logs[@]}"; do
-    mv "$log_file" "$NEVER_DIR/"
-    moved_to_never_count=$((moved_to_never_count + 1))
+    if archive_log "$log_file" "$NEVER_DIR"; then
+      moved_to_never_count=$((moved_to_never_count + 1))
+    fi
   done
 fi
 
 if [[ ${#sync_logs[@]} -gt 0 ]]; then
   mkdir -p "$SYNCED_DIR"
+  section "UPLOAD QUEUE"
   for index in "${!sync_logs[@]}"; do
     log_file="${sync_logs[$index]}"
     sync_scope="${sync_scopes[$index]}"
     wsd_root="${sync_wsd_roots[$index]}"
     run_name="$(basename "${log_file%.log}")"
     sync_succeeded=1
+    attempted_count=0
 
-    echo "Syncing ${run_name}..."
+    printf '\n  %s[%s/%s] Syncing %s%s\n' "$BOLD" "$((index + 1))" "${#sync_logs[@]}" "$run_name" "$RESET"
     while IFS= read -r sync_target; do
       [[ -n "$sync_target" ]] || continue
+      attempted_count=$((attempted_count + 1))
+      if [[ ! -d "$sync_target" ]]; then
+        printf '  ERROR: Run directory not found: %s\n' "$sync_target" >&2
+        sync_succeeded=0
+        continue
+      fi
+      if [[ -z "$(find "$sync_target" -maxdepth 1 -type f -name '*.wandb' -size +0c -print -quit)" ]]; then
+        printf '  ERROR: No nonempty .wandb file in %s; keeping the log.\n' "$sync_target" >&2
+        sync_succeeded=0
+        continue
+      fi
       if [[ -n "$wsd_root" ]]; then
         if ! prepare_wsd_sync_target "$sync_target" "$wsd_root"; then
           sync_succeeded=0
           continue
         fi
       fi
-      if uv run wandb sync "$sync_target"; then
+      # Older W&B versions could create .synced markers even after a failed upload.
+      # stdin belongs to the reviewer, never to nested W&B prompts.
+      if uv run wandb sync --include-synced --yes "$sync_target" < /dev/null; then
         synced_wandb_count=$((synced_wandb_count + 1))
       else
         sync_succeeded=0
       fi
     done < <(collect_sync_targets "$sync_scope")
 
-    if [[ "$sync_succeeded" -eq 1 ]]; then
-      mv "$log_file" "$SYNCED_DIR/"
+    if [[ "$sync_succeeded" -eq 1 && "$attempted_count" -gt 0 ]] && archive_log "$log_file" "$SYNCED_DIR"; then
       synced_count=$((synced_count + 1))
+      printf '  %sSYNCED — log archived.%s\n' "$GREEN" "$RESET"
     else
       echo "Failed to sync ${run_name}. Leaving ${log_file#$REPO_ROOT/} in place."
       sync_failed_count=$((sync_failed_count + 1))
@@ -364,14 +486,17 @@ if [[ ${#sync_logs[@]} -gt 0 ]]; then
   done
 fi
 
-cat <<EOF
-Review complete.
-Reviewed: ${reviewed_count}
-Failed: ${failed_count}
-Syncable: ${syncable_count}
-Queued for sync: ${queued_count}
-Moved to never: ${moved_to_never_count}
-Synced: ${synced_count}
-W&B runs synced: ${synced_wandb_count}
-Sync failures: ${sync_failed_count}
-EOF
+section "REVIEW COMPLETE"
+metric "Reviewed:" "$reviewed_count"
+metric "Failed jobs:" "$failed_count"
+metric "No sync path:" "$unknown_count"
+metric "Syncable:" "$syncable_count"
+metric "Queued for sync:" "$queued_count"
+metric "Moved to never:" "$moved_to_never_count"
+metric "Synced:" "$synced_count"
+metric "W&B runs synced:" "$synced_wandb_count"
+metric "Sync failures:" "$sync_failed_count"
+printf '\n'
+if [[ "$sync_failed_count" -gt 0 ]]; then
+  exit 1
+fi

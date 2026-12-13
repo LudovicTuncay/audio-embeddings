@@ -1,0 +1,71 @@
+{
+  "source": "200k rows: W&B evaluation screenshot, 2026-09-19; full run IDs not visible. 2M row: W&B API run hear-v2-aa56c55deb6099f6; verified against all 19 task scores and checkpoint SHA-256.",
+  "extraction_preset": "overlap50_two_phase",
+  "models": [
+    {
+      "model": "Audio-JEPA",
+      "speech": 0.36527,
+      "music": 0.74195,
+      "environment": 0.51852,
+      "global": 0.5642,
+      "mean_of_means": 0.54191,
+      "recipe": "audio_jepa/audioset/default.yaml",
+      "completed_tasks": 19,
+      "total_tasks": 19
+    },
+    {
+      "model": "BEST-RQ-2",
+      "speech": 0.50737,
+      "music": 0.79461,
+      "environment": 0.69211,
+      "global": 0.67693,
+      "mean_of_means": 0.6647,
+      "recipe": "best_rq_2/default.yaml",
+      "completed_tasks": 19,
+      "total_tasks": 19
+    },
+    {
+      "model": "BEST-RQ-2.1",
+      "speech": 0.64741,
+      "music": 0.86473,
+      "environment": 0.70832,
+      "global": 0.75495,
+      "mean_of_means": 0.74016,
+      "recipe": "best_rq_2_1/masking/80.yaml",
+      "completed_tasks": 19,
+      "total_tasks": 19
+    },
+    {
+      "model": "BEST-RQ-2.2",
+      "speech": 0.65756,
+      "music": 0.85127,
+      "environment": 0.76186,
+      "global": 0.76657,
+      "mean_of_means": 0.7569,
+      "recipe": "best_rq_2_2/masking/80.yaml",
+      "completed_tasks": 19,
+      "total_tasks": 19
+    },
+    {
+      "model": "BEST-RQ-2.2 (2M)",
+      "speech": 0.7017774299097067,
+      "music": 0.8537939808535793,
+      "environment": 0.8182406907256897,
+      "global": 0.7964326252587012,
+      "mean_of_means": 0.7912707004963252,
+      "recipe": "best_rq_2_2/scaling/vit_b.yaml",
+      "training_steps": 2000000,
+      "training_overrides": {
+        "trainer.devices": 2,
+        "trainer.strategy": "ddp",
+        "trainer.sync_batchnorm": true,
+        "trainer.max_steps": 2000000,
+        "experiment_batch_size": 128
+      },
+      "completed_tasks": 19,
+      "total_tasks": 19,
+      "source": "https://wandb.ai/tuncay-ludovic/HEAR/runs/hear-v2-aa56c55deb6099f6",
+      "checkpoint_sha256": "a0dbb85c931c5576445aec6c4f8afe4a02f071b21237a1440372398c7ffcb51d"
+    }
+  ]
+}

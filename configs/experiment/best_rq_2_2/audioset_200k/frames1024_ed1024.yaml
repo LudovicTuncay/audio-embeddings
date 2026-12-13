@@ -1,0 +1,15 @@
+# @package _global_
+
+defaults:
+  - /experiment/best_rq_2_2/audioset_200k/frames1024
+  - _self_
+
+tags: ["audioset", "best-rq-2.2", "hmlp", "mask-0.8", "bf16", "cosine", "200k", "frames-1024", "ed1024", "cluster GPU"]
+
+model:
+  net:
+    patch_embed:
+      embed_dim: 1024
+    encoder:
+      embed_dim: 1024
+      num_heads: 16

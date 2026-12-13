@@ -311,7 +311,21 @@ def test_new_experiments_fast_dev_run(tmp_path: Path, version: str, mode: str) -
             "data.num_workers=0",
             "data.persistent_workers=false",
             "~data.return_keys",
-        ],
+            "~data.train_drop_last",
+        ]
+        + (
+            # BEST-RQ-2.3 recipes include configs/perf/throughput.yaml; its AudioSet
+            # loader options and hMLP GEMM path do not apply to this tiny mock setup.
+            [
+                "~data.gpu_resample",
+                "~data.copy_stream",
+                "~data.multiprocessing_context",
+                "~data.forkserver_preload",
+                "model.net.patch_embed.hmlp_gemm=false",
+            ]
+            if version == "2_3"
+            else []
+        ),
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Starting training!" in result.stdout

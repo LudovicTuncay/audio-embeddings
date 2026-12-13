@@ -39,7 +39,28 @@ class ConcatenatedArray:
     def __len__(self) -> int:
         return self.shape[0]
 
-    def __getitem__(self, index: int):
+    def __array__(self, dtype=None, copy=None):
+        values = np.concatenate(self.arrays, axis=0)
+        return values.astype(dtype, copy=False) if dtype is not None else values
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            index = np.arange(*index.indices(len(self)))
+        if not np.isscalar(index):
+            indices = np.asarray(index, dtype=np.int64)
+            indices = np.where(indices < 0, indices + len(self), indices)
+            if np.any((indices < 0) | (indices >= len(self))):
+                raise IndexError("Concatenated array index out of bounds")
+            output = np.empty(
+                (*indices.shape, *self.shape[1:]), dtype=self.arrays[0].dtype
+            )
+            sources = np.searchsorted(self.offsets, indices, side="right") - 1
+            for source in np.unique(sources):
+                selected = sources == source
+                output[selected] = self.arrays[source][
+                    indices[selected] - self.offsets[source]
+                ]
+            return output
         if index < 0:
             index += len(self)
         if not 0 <= index < len(self):

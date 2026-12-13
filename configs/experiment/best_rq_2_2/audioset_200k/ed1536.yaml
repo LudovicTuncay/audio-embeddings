@@ -1,0 +1,16 @@
+# @package _global_
+
+# Wider encoder at ViT-B depth. Heads keep a 64-dimensional head size.
+defaults:
+  - /experiment/best_rq_2_2/audioset_200k/default
+  - _self_
+
+tags: ["audioset", "best-rq-2.2", "hmlp", "mask-0.8", "bf16", "cosine", "200k", "ed1536", "cluster GPU"]
+
+model:
+  net:
+    patch_embed:
+      embed_dim: 1536
+    encoder:
+      embed_dim: 1536
+      num_heads: 24

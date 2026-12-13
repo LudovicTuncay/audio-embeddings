@@ -1,0 +1,18 @@
+# @package _global_
+# Add to plain/additive/gated with +loop_wsd=paired to obtain both final budgets
+# from one stable trajectory. This is a launch overlay, not an eighth experiment.
+trainer:
+  max_steps: ${loop_control.baseline_steps}
+
+loop_control:
+  budget: paired_budgets
+
+model:
+  lr_scheduler:
+    type: warmup_stable_decay
+    warmup_steps: 10000
+    target_steps: ["${loop_control.compute_steps}", "${loop_control.baseline_steps}"]
+    cooldown_steps: 0.1
+    stable_checkpoint_top_k: 2
+    stable_checkpoint_monitor: null
+    stable_checkpoint_mode: min

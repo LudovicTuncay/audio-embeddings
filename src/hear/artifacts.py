@@ -167,7 +167,8 @@ def export_hear_artifact(
         raise ValueError(
             "The original W&B experiment name is required; model-family fallback is disabled"
         )
-    config = _sanitized_inference_config(_json_config(training_config))
+    training_config = _json_config(training_config)
+    config = _sanitized_inference_config(training_config)
     spec = resolve_adapter_spec(config)
     source_state, step, checkpoint_metadata = _checkpoint_state(checkpoint_path)
     checkpoint_hash = sha256_file(checkpoint_path)
@@ -266,6 +267,11 @@ def export_hear_artifact(
             "hydra_overrides": list(hydra_overrides or []),
             "adapter": spec.to_dict(),
             "training_config": config,
+            **(
+                {"config_recovery": training_config["config_recovery"]}
+                if "config_recovery" in training_config
+                else {}
+            ),
             "checkpoint": {
                 "source_name": checkpoint_path.name,
                 "sha256": checkpoint_hash,

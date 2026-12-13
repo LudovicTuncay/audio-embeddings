@@ -1,0 +1,37 @@
+# @package _global_
+# Throughput settings for BEST-RQ-2.2/2.3 training; add with `+perf=throughput`.
+# Not GPU-specific: measured faster on both H100 (2.05x) and RTX 4070 Ti SUPER
+# (1.3x). Same parameters, checkpoints and BF16 numerics; see
+# docs/torch-performance-2026-10-21.txt.
+# Requires (each setting raises at startup otherwise):
+#   - data=audioset with crop_mode=random and no transform (gpu_resample),
+#   - power 2 for log-mel input (fused_log_mel; complex-mel input is also fused),
+#   - the default 6-stage hMLP stem whose later stages merge only along height
+#     (hmlp_gemm; not best_rq_2_2/hmlp_4stage).
+trainer:
+  benchmark: true
+
+data:
+  # Workers return int16 32 kHz crops; FP32 resampling runs on the GPU.
+  gpu_resample: true
+  # Copy batches on a side CUDA stream so transfers overlap compute.
+  copy_stream: true
+  # Start workers from a clean process: max-autotune grows the trainer to ~16 GB
+  # before the workers start, and forked workers slowly duplicate that memory
+  # (host OOM after ~8k steps on a 64 GB machine).
+  multiprocessing_context: forkserver
+  # Import loader dependencies once in the server, inherited by all its workers.
+  forkserver_preload: true
+
+model:
+  compile_loss: true
+  compile_modules: [patch_embed, encoder, predictor, predictor_input_proj, rq_proj]
+  compile_options:
+    # CUDA graphs measured no faster on H100 at batch 256.
+    mode: max-autotune-no-cudagraphs
+  net:
+    spectrogram:
+      fused_log_mel: true
+    patch_embed:
+      channels_last: true
+      hmlp_gemm: true

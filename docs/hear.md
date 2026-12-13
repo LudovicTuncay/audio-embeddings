@@ -1,5 +1,8 @@
 # HEAR 2021.3 evaluation
 
+Start with the [short benchmark tutorial](hear_quickstart.md), or see the
+[HEAR results and submitted-model comparison](hear_results.md).
+
 This implementation evaluates frozen project encoders on the
 [19 HEAR 2021 tasks](https://hearbenchmark.com/hear-tasks.html). The PyTorch
 shallow-probe protocol is based on
@@ -79,6 +82,26 @@ uv run --group hear scripts/export_hear_checkpoint.py \
 W&B authentication can instead be provided non-interactively through the
 standard `WANDB_API_KEY` environment variable.
 
+WSD cooldown sub-runs use the same command. If neither default checkpoint exists,
+the exporter discovers the unique final file under `wsd_artifacts/final/`. Multiple
+finals require an explicit `--wandb-checkpoint wsd_artifacts/final/<name>.safetensors`.
+The original checkpoint path is retained in the manifest and cached exports are
+reused on subsequent invocations.
+
+For older WSD sub-runs missing `.hydra/config.yaml` (including empty uploaded
+placeholders), the exporter reads `wandb-metadata.json` and composes the saved
+Hydra arguments using the configuration YAML from the recorded Git commit.
+That commit must be available in the local repository; missing history or a
+checkpoint inconsistent with the recorded WSD plan fails before weight download.
+Historical Python is not executed. The manifest records `config_recovery`, and
+export still validates the encoder weights strictly. Uncommitted configuration
+changes cannot be reconstructed, so the original training snapshot is preferred.
+
+Future stable and cooldown sub-runs upload their own resolved `.hydra/config.yaml`
+and `.hydra/overrides.yaml`. These snapshots are real copies inside the W&B files
+directory, so moving an offline run for synchronization does not leave dangling
+links to the training directory.
+
 Both the standalone exporter and the one-command evaluator show one progress
 bar per downloaded W&B file, with byte count, transfer speed, and estimated
 time remaining.
@@ -128,13 +151,21 @@ initialize CUDA: the parent process keeps sole ownership of the frozen encoder
 and consumes prepared waveforms in deterministic dataset order.
 `extraction.prefetch_factor` controls queued waveforms per worker.
 
-Once extraction finishes, the evaluator loads the selection fold's embeddings
-and targets into shared contiguous RAM. On CUDA this RAM is pinned, and each
-probe uses double-buffered asynchronous copies instead of rebuilding samples
-from memory maps. `probe.load_data_in_memory=false` disables this behavior.
-`probe.max_ram_cache_gb=0` allows a cache up to half of currently available
-RAM; set an explicit GiB limit when sharing a node. If the fold exceeds the
-limit, the evaluator automatically keeps the memory-mapped path.
+Once extraction finishes, the evaluator caches the current fold's embeddings
+and targets on CUDA when they fit after reserving probe workspace. Otherwise it
+uses pinned RAM, then vectorized memory-map batches. Selection, later folds, and
+final testing all use this path. RAM training batches use double-buffered staging
+and a separate CUDA transfer stream. `probe.gpu_cache=false` disables the GPU
+cache; `probe.load_data_in_memory=false` disables both full-fold caches.
+`probe.max_ram_cache_gb=0` allows up to half of currently available RAM, and
+`probe.max_gpu_cache_gb=0` uses the available GPU budget. Explicit limits use GiB.
+Audio workers persist across splits and tasks; ordered output writes and transfers
+can overlap extraction. `extraction.async_write=false` disables that pipeline.
+
+The [performance guide](hear_performance.md) documents the equivalent fast paths,
+the `--config-name hear_4070` hardware preset, and exact-equivalence/GPU timing
+commands. Precision, encoder batch sizes, Adam, and the evaluation protocol stay
+unchanged. `cpu_threads=1` limits nested CPU thread pools in the CLI.
 
 The probe grid trains on independent CUDA streams. `probe.max_parallel=0` (the
 default) caps concurrency using current free VRAM, a 1024 MiB reserve, and a
@@ -159,7 +190,8 @@ uv run --group hear src/evaluate_hear.py \
 
 After each embedding pass, a separate probe progress display reports the
 overall hyperparameter-grid progress. Parallel configurations receive their
-own epoch and batch rows; fold retraining, final testing, and completion
+own epoch rows; batch/validation rows are hidden. Fold retraining, final testing,
+and completion
 continue on the task-level rows.
 
 ## Download tasks
@@ -219,8 +251,11 @@ uv run --group hear src/evaluate_hear.py \
 
 Embedding extraction displays one file-level progress bar per task (or per
 component for composite tasks), including completed/total files, elapsed time,
-and ETA. Embedding stores and memory maps are always deleted after their probe
-evaluation succeeds; downloaded datasets and score files are preserved.
+and ETA. Embedding stores and memory maps are deleted after their probe
+evaluation succeeds unless `extraction.retain_embeddings=true`; downloaded
+datasets and score files are preserved. Completed probe configurations and folds
+are checkpointed under the result directory for resumption. Set `probe.resume=false`
+to ignore those checkpoints when measuring a fresh run.
 
 Results are cumulative for a given artifact and extraction preset. A later run
 may request different tasks: scores already present in the combined result file
@@ -282,10 +317,13 @@ logs/HEAR/<training-run-slug>/<checkpoint-id>/<extraction-preset>/
 
 Every score filename starts with the original training W&B run slug. One
 offline-by-default W&B run is written to project `HEAR`, named by the complete
-result identifier and grouped by the original training run name. It logs only
+result identifier and grouped by the original training run name. Both W&B display
+fields are truncated to 128 characters; the stable run ID still uses the full
+result identifier. It logs only
 metrics and provenance, never audio, datasets, embeddings, or weights.
-Generated task embeddings are removed after each successful task; downloaded
-datasets are preserved.
+Generated task embeddings are removed after each successful task by default;
+`extraction.retain_embeddings=true` preserves them for repeated probe experiments.
+Downloaded datasets are preserved.
 
 To stream an evaluation directly to W&B, authenticate and override the default:
 

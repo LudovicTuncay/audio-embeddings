@@ -1,0 +1,47 @@
+# @package _global_
+
+# Muon 2e-4 / corrected-CE candidate with cosine decay and spherical e-means.
+# Fit the artifact first with scripts/train_codebook.py and this experiment.
+defaults:
+  - /experiment/best_rq_2_3/candidates/loops/baseline
+  - _self_
+
+tags: [audioset, best-rq-2.3-candidate, e-means, muon, lr2e-4, cosine, corrected-ce, 200k]
+run_name_prefix: best-rq-2-3-candidate-e-means-${model.vocab_size}-muon-cosine
+
+# Permit local runs without requiring a Slurm environment variable.
+experiment_num_workers: ${oc.decode:${oc.env:SLURM_CPUS_PER_TASK,4}}
+experiment_batch_size: 256
+
+trainer:
+  accumulate_grad_batches: 1
+
+model:
+  lr_scheduler:
+    type: cosine
+    warmup_steps: 10000
+  vocab_size: 8192
+  quantizer:
+    type: fitted
+    artifact_path: ${paths.root_dir}/artifacts/codebooks/audioset_best_128x512_128x4_e_means_${model.vocab_size}_2m.pt
+
+codebook_train:
+  algorithm: e_means
+  mode: flat
+  device: auto
+  seed: ${seed}
+  max_patches: 2000000
+  vocab_size: ${model.vocab_size}
+  codebook_dim: ${model.codebook_dim}
+  output_path: ${model.quantizer.artifact_path}
+  e_means:
+    num_epochs: 3
+    # null selects the paper's Table 2 scaling laws using actual collected N.
+    batch_size: null
+    peak_step: null
+    min_step_ratio: 0.1
+    revival_interval: 5
+    revival_threshold: 0.1
+    split_epsilon: 0.0078125 # BF16 machine epsilon, Appendix H
+    # Bounds assignment scratch memory independently of the logical batch size.
+    assignment_chunk_size: 1024

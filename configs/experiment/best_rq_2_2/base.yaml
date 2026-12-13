@@ -17,10 +17,17 @@ tags:
 
 run_name_prefix: best-rq-2-2-hmlp
 
+trainer:
+  log_every_n_steps: 50
+
 model:
   _target_: src.models.best_rq22_module.BestRQ22Module
   compile: true
   compile_modules: [encoder, predictor]
+  compile_options:
+    # Fixed masks specialize shapes; ranged masks retain dynamic token dimensions.
+    dynamic: auto
+  train_metric_interval: 100
   optimizer:
     fused: true
   net:
@@ -33,11 +40,18 @@ model:
         - [2, 1]
         - [2, 1]
         - [2, 1]
+    # The predictor is as wide as the encoder, so width variants only set the encoder.
+    predictor:
+      embed_dim: ${model.net.encoder.embed_dim}
+      num_heads: ${model.net.encoder.num_heads}
 
 data:
   persistent_workers: true
 
 callbacks:
+  device_stats: null
+  throughput:
+    every_n_steps: 100
   safetensors:
     export_on_train_epoch_end: false
   wandb_offline_checkpoint:

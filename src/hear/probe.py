@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import random
+import tempfile
 import threading
 import time
 from collections.abc import Iterator
@@ -15,12 +17,11 @@ from typing import Any, Callable, Mapping, Sequence
 import numpy as np
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader, Dataset
 from sklearn.model_selection import ParameterGrid
 
 from src.hear.scoring import compute_event_scores
 from src.hear.scoring import compute_scene_scores
-from src.hear.scoring import predictions_to_events
+from src.hear.scoring import EventLayout, EventPostprocessor, prepare_event_references
 from src.hear.scoring import score_mode
 from src.hear.task_data import ConcatenatedArray
 from src.hear.task_data import SplitArrays
@@ -69,7 +70,7 @@ def _array_storage_bytes(values: Any) -> int:
 def _available_ram_bytes() -> int:
     try:
         return int(os.sysconf("SC_AVPHYS_PAGES")) * int(os.sysconf("SC_PAGE_SIZE"))
-    except (OSError, ValueError):
+    except (AttributeError, OSError, ValueError):
         return 0
 
 
@@ -112,6 +113,8 @@ def _materialize_probe_splits(
     enabled: bool,
     max_ram_cache_bytes: int,
     pin_memory: bool,
+    device: torch.device = torch.device("cpu"),
+    gpu_cache_bytes: int = 0,
 ) -> tuple[_RamSplit | None, _RamSplit | None, int]:
     if not enabled:
         return None, None, 0
@@ -133,6 +136,26 @@ def _materialize_probe_splits(
             cache_limit / 1024**3,
         )
         return None, None, required_bytes
+
+    if device.type == "cuda" and required_bytes <= gpu_cache_bytes:
+        gpu_splits = []
+        try:
+            for selected in (train, valid):
+                gpu_splits.append(
+                    _RamSplit(
+                        _copy_array_to_tensor(selected.embeddings, pin_memory=False).to(
+                            device
+                        ),
+                        _copy_array_to_tensor(selected.targets, pin_memory=False).to(
+                            device
+                        ),
+                    )
+                )
+            return gpu_splits[0], gpu_splits[1], required_bytes
+        except torch.cuda.OutOfMemoryError:
+            gpu_splits.clear()
+            log.warning("GPU embedding cache did not fit; using RAM")
+        torch.cuda.empty_cache()
 
     def materialize(selected: SplitArrays, *, pinned: bool) -> _RamSplit:
         return _RamSplit(
@@ -176,6 +199,8 @@ class _RamBatcher:
         batch_size: int,
         device: torch.device,
     ) -> None:
+        if batch_size <= 0:
+            raise ValueError("Probe batch_size must be positive")
         self.split = split
         self.batch_size = batch_size
         self.device = device
@@ -194,6 +219,9 @@ class _RamBatcher:
         )
         self.non_blocking = use_pinned_staging
         self.copy_events: list[torch.cuda.Event | None] = [None] * self.staging_slots
+        self.copy_stream = (
+            torch.cuda.Stream(device=device) if use_pinned_staging else None
+        )
 
     def __len__(self) -> int:
         return (self.split.embeddings.shape[0] + self.batch_size - 1) // self.batch_size
@@ -203,6 +231,14 @@ class _RamBatcher:
             self.split.embeddings.shape[0],
             generator=self.generator,
         )
+        if self.split.embeddings.device.type == "cuda":
+            order = order.to(self.device)
+            for indices in order.split(self.batch_size):
+                yield (
+                    self.split.embeddings.index_select(0, indices),
+                    self.split.targets.index_select(0, indices),
+                )
+            return
         for batch_index, start in enumerate(range(0, len(order), self.batch_size)):
             slot = batch_index % self.staging_slots
             previous_copy = self.copy_events[slot]
@@ -214,16 +250,60 @@ class _RamBatcher:
             targets = self.target_buffer[slot, :count]
             torch.index_select(self.split.embeddings, 0, indices, out=embeddings)
             torch.index_select(self.split.targets, 0, indices, out=targets)
-            device_embeddings = embeddings.to(
-                self.device,
-                non_blocking=self.non_blocking,
-            )
-            device_targets = targets.to(self.device, non_blocking=self.non_blocking)
-            if self.non_blocking:
+            if self.copy_stream is None:
+                yield embeddings.to(self.device), targets.to(self.device)
+                continue
+            compute_stream = torch.cuda.current_stream(self.device)
+            with torch.cuda.stream(self.copy_stream):
+                device_embeddings = embeddings.to(self.device, non_blocking=True)
+                device_targets = targets.to(self.device, non_blocking=True)
                 copy_complete = torch.cuda.Event()
-                copy_complete.record(torch.cuda.current_stream(self.device))
-                self.copy_events[slot] = copy_complete
+                copy_complete.record(self.copy_stream)
+            self.copy_events[slot] = copy_complete
+            compute_stream.wait_event(copy_complete)
+            device_embeddings.record_stream(compute_stream)
+            device_targets.record_stream(compute_stream)
             yield device_embeddings, device_targets
+
+
+class _ArrayBatcher:
+    """Vectorized memory-map fallback with the same batch boundaries."""
+
+    def __init__(
+        self,
+        split: SplitArrays,
+        batch_size: int,
+        *,
+        shuffle: bool,
+        pin_memory: bool = False,
+    ) -> None:
+        if batch_size <= 0:
+            raise ValueError("Probe batch_size must be positive")
+        self.split = split
+        self.batch_size = batch_size
+        self.shuffle = shuffle
+        self.pin_memory = pin_memory
+        self.generator = torch.Generator().manual_seed(42)
+
+    def __len__(self) -> int:
+        return (len(self.split.embeddings) + self.batch_size - 1) // self.batch_size
+
+    def __iter__(self) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
+        count = len(self.split.embeddings)
+        order = (
+            torch.randperm(count, generator=self.generator).numpy()
+            if self.shuffle
+            else np.arange(count)
+        )
+        for start in range(0, count, self.batch_size):
+            indices = order[start : start + self.batch_size]
+            values = [
+                torch.from_numpy(np.asarray(array[indices], dtype=np.float32))
+                for array in (self.split.embeddings, self.split.targets)
+            ]
+            if self.pin_memory:
+                values = [value.pin_memory() for value in values]
+            yield values[0], values[1]
 
 
 def _probe_memory_estimate_bytes(
@@ -286,6 +366,27 @@ def resolve_parallel_probe_workers(
     memory_limit = max(1, usable_memory // largest_worker)
     requested_limit = len(configurations) if max_parallel == 0 else max_parallel
     return max(1, min(len(configurations), requested_limit, memory_limit))
+
+
+def estimate_probe_workspace(
+    configurations: Sequence[ProbeConfig],
+    input_dim: int,
+    output_dim: int,
+    *,
+    max_parallel: int,
+    minimum_bytes: int,
+) -> int:
+    """Reserve the largest probe footprint for each requested concurrent worker."""
+    workers = min(len(configurations), max_parallel or len(configurations))
+    return workers * max(
+        (
+            _probe_memory_estimate_bytes(
+                input_dim, output_dim, config, minimum_bytes=minimum_bytes
+            )
+            for config in configurations
+        ),
+        default=0,
+    )
 
 
 def validate_module_device(
@@ -360,21 +461,6 @@ def build_official_grid(
     ]
     random.Random(42).shuffle(configurations)
     return configurations[:grid_points]
-
-
-class _ArrayDataset(Dataset):
-    def __init__(self, split: SplitArrays) -> None:
-        self.embeddings = split.embeddings
-        self.targets = split.targets
-
-    def __len__(self) -> int:
-        return self.embeddings.shape[0]
-
-    def __getitem__(self, index: int) -> tuple[torch.Tensor, torch.Tensor]:
-        return (
-            torch.tensor(self.embeddings[index], dtype=torch.float32),
-            torch.tensor(self.targets[index], dtype=torch.float32),
-        )
 
 
 class FullyConnectedProbe(nn.Module):
@@ -455,24 +541,31 @@ def _predict(
     batch_size: int,
     device: torch.device,
     ram_split: _RamSplit | None = None,
-) -> tuple[np.ndarray, float]:
+    output: str = "predictions",
+) -> tuple[np.ndarray | float | None, float]:
+    if output not in {"predictions", "loss", "top1_acc", "pitch_acc", "chroma_acc"}:
+        raise ValueError(f"Unknown prediction output {output!r}")
     model.eval()
-    prediction_buffer = torch.empty(
-        (split.embeddings.shape[0], model.projection.out_features),
-        dtype=torch.float32,
-        pin_memory=device.type == "cuda",
+    correct = torch.zeros((), dtype=torch.int64, device=device)
+    prediction_buffer = (
+        torch.empty(
+            (split.embeddings.shape[0], model.projection.out_features),
+            dtype=torch.float32,
+            pin_memory=device.type == "cuda",
+        )
+        if output == "predictions"
+        else None
     )
-    prediction_non_blocking = device.type == "cuda" and prediction_buffer.is_pinned()
+    prediction_non_blocking = (
+        prediction_buffer is not None
+        and device.type == "cuda"
+        and prediction_buffer.is_pinned()
+    )
     loss_total = torch.zeros((), device=device)
     count = 0
     if ram_split is None:
         pin_memory = device.type == "cuda"
-        batches = DataLoader(
-            _ArrayDataset(split),
-            batch_size=batch_size,
-            shuffle=False,
-            pin_memory=pin_memory,
-        )
+        batches = _ArrayBatcher(split, batch_size, shuffle=False, pin_memory=pin_memory)
     else:
         pin_memory = ram_split.pinned
         batches = (
@@ -488,20 +581,34 @@ def _predict(
         targets = targets_cpu.to(device, non_blocking=non_blocking)
         logits = model(embeddings)
         batch_loss = _loss(logits, targets, model.prediction_type)
-        probabilities = (
-            torch.sigmoid(logits)
-            if model.prediction_type == "multilabel"
-            else torch.softmax(logits, dim=-1)
-        )
-        prediction_buffer[count : count + embeddings.shape[0]].copy_(
-            probabilities,
-            non_blocking=prediction_non_blocking,
-        )
+        if output != "loss":
+            probabilities = (
+                torch.sigmoid(logits)
+                if model.prediction_type == "multilabel"
+                else torch.softmax(logits, dim=-1)
+            )
+            if prediction_buffer is not None:
+                prediction_buffer[count : count + embeddings.shape[0]].copy_(
+                    probabilities, non_blocking=prediction_non_blocking
+                )
+            else:
+                predicted = probabilities.argmax(dim=1)
+                expected = targets.argmax(dim=1)
+                if output == "chroma_acc":
+                    predicted, expected = predicted % 12, expected % 12
+                correct += (predicted == expected).sum()
         loss_total += batch_loss * embeddings.shape[0]
         count += embeddings.shape[0]
     if device.type == "cuda":
         torch.cuda.current_stream(device).synchronize()
-    return prediction_buffer.numpy(), float(loss_total.cpu()) / count
+    values = (
+        prediction_buffer.numpy()
+        if prediction_buffer is not None
+        else None
+        if output == "loss"
+        else int(correct.cpu()) / count
+    )
+    return values, float(loss_total.cpu()) / count
 
 
 def _target_events(
@@ -525,10 +632,19 @@ def _score_predictions(
     predictions: np.ndarray,
     target_events: Mapping[str, list[dict[str, Any]]] | None,
     postprocessing: Mapping[str, float] | None,
+    primary_only: bool = False,
+    event_layout: EventLayout | None = None,
+    event_references: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, float], dict[str, float]]:
-    metric_names = list(metadata["evaluation"])
+    metric_names = (
+        list(metadata["evaluation"])[:1]
+        if primary_only
+        else list(metadata["evaluation"])
+    )
     if metadata["embedding_type"] == "scene":
-        return compute_scene_scores(metric_names, predictions, split.targets), {}
+        return compute_scene_scores(
+            metric_names, predictions, np.asarray(split.targets)
+        ), {}
     if split.timestamps_ms is None or target_events is None:
         raise ValueError("Event tasks require timestamps and original target events")
     grid = metadata.get("evaluation_params", {}).get(
@@ -547,19 +663,24 @@ def _score_predictions(
     mode = score_mode(primary_metric)
     candidates: list[tuple[float, dict[str, float], dict[str, float]]] = []
     idx_to_label = {index: label for label, index in label_to_idx.items()}
+    processor = EventPostprocessor(
+        predictions,
+        event_layout or EventLayout.build(split.filenames, split.timestamps_ms),
+        idx_to_label,
+    )
+    references = (
+        prepare_event_references(target_events)
+        if event_references is None
+        else event_references
+    )
     for configuration in configurations:
-        predicted_events = predictions_to_events(
-            predictions,
-            split.filenames,
-            split.timestamps_ms,
-            idx_to_label,
-            **configuration,
-        )
+        predicted_events = processor.events(**configuration)
         scores = compute_event_scores(
             metric_names,
             predicted_events,
             target_events,
             label_to_idx,
+            references=references,
         )
         primary = scores[primary_metric]
         ranking = -primary if mode == "min" else primary
@@ -608,8 +729,39 @@ def _train_probe(
     model: FullyConnectedProbe | None = None,
     train_ram: _RamSplit | None = None,
     valid_ram: _RamSplit | None = None,
+    checkpoint_dir: Path | None = None,
+    resume_fingerprint: str | None = None,
 ) -> _TrainingResult:
     start = time.monotonic()
+    checkpoint_path = None
+    if checkpoint_dir is not None:
+        if not resume_fingerprint:
+            raise ValueError("Probe resumption requires an embedding fingerprint")
+        identity = json.dumps(
+            {
+                "version": 1,
+                "embeddings": resume_fingerprint,
+                "torch": str(torch.__version__),
+                "device": str(device),
+                "matmul_precision": torch.get_float32_matmul_precision(),
+                "cudnn_tf32": torch.backends.cudnn.allow_tf32,
+                "metadata": dict(metadata),
+                "labels": dict(label_to_idx),
+                "config": asdict(config),
+                "train": train.filenames,
+                "valid": valid.filenames,
+            },
+            sort_keys=True,
+        )
+        key = hashlib.sha256(identity.encode()).hexdigest()
+        checkpoint_path = Path(checkpoint_dir) / f"{key}.pt"
+        if checkpoint_path.is_file():
+            payload = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+            if payload["identity"] != key:
+                raise ValueError(
+                    f"Probe checkpoint identity mismatch: {checkpoint_path}"
+                )
+            return _TrainingResult(config=config, **payload["result"])
     if model is None:
         model = FullyConnectedProbe(
             train.embeddings.shape[1],
@@ -620,14 +772,9 @@ def _train_probe(
     model = model.to(device)
     validate_module_device(model, device, role="probe")
     optimizer = torch.optim.Adam(model.parameters(), lr=config.lr)
-    generator = torch.Generator().manual_seed(42)
     if train_ram is None:
-        batches = DataLoader(
-            _ArrayDataset(train),
-            batch_size=config.batch_size,
-            shuffle=True,
-            generator=generator,
-            pin_memory=device.type == "cuda",
+        batches = _ArrayBatcher(
+            train, config.batch_size, shuffle=True, pin_memory=device.type == "cuda"
         )
     else:
         batches = _RamBatcher(
@@ -638,6 +785,24 @@ def _train_probe(
     primary_metric = str(metadata["evaluation"][0])
     mode = score_mode(primary_metric)
     use_score = bool(metadata.get("use_scoring_for_early_stopping", True))
+    event_layout = (
+        EventLayout.build(valid.filenames, valid.timestamps_ms)
+        if metadata["embedding_type"] == "event" and use_score
+        else None
+    )
+    event_references = (
+        prepare_event_references(valid_target_events)
+        if valid_target_events is not None and use_score
+        else None
+    )
+    prediction_output = (
+        "loss"
+        if not use_score
+        else primary_metric
+        if metadata["embedding_type"] == "scene"
+        and primary_metric in {"top1_acc", "pitch_acc", "chroma_acc"}
+        else "predictions"
+    )
     best_rank = -float("inf")
     best_state: dict[str, torch.Tensor] | None = None
     best_score = float("nan")
@@ -718,8 +883,13 @@ def _train_probe(
             batch_size=config.batch_size,
             device=device,
             ram_split=valid_ram,
+            output=prediction_output,
         )
-        if use_score:
+        if use_score and prediction_output != "predictions":
+            validation_score = float(predictions)
+            rank = validation_score
+            postprocessing = {}
+        elif use_score:
             scores, postprocessing = _score_predictions(
                 metadata=metadata,
                 label_to_idx=label_to_idx,
@@ -727,6 +897,9 @@ def _train_probe(
                 predictions=predictions,
                 target_events=valid_target_events,
                 postprocessing=None,
+                primary_only=True,
+                event_layout=event_layout,
+                event_references=event_references,
             )
             validation_score = scores[primary_metric]
             rank = -validation_score if mode == "min" else validation_score
@@ -775,7 +948,7 @@ def _train_probe(
             break
     if best_state is None:
         raise RuntimeError("Probe training did not produce a validation checkpoint")
-    return _TrainingResult(
+    result = _TrainingResult(
         state_dict=best_state,
         validation_score=best_score,
         epoch=best_epoch,
@@ -783,6 +956,25 @@ def _train_probe(
         postprocessing=best_postprocessing,
         time_in_min=(time.monotonic() - start) / 60.0,
     )
+    if checkpoint_path is not None:
+        checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "state_dict": result.state_dict,
+            "validation_score": result.validation_score,
+            "epoch": result.epoch,
+            "postprocessing": result.postprocessing,
+            "time_in_min": result.time_in_min,
+        }
+        with tempfile.NamedTemporaryFile(
+            dir=checkpoint_path.parent, suffix=".tmp", delete=False
+        ) as handle:
+            temporary = Path(handle.name)
+        try:
+            torch.save({"identity": key, "result": payload}, temporary)
+            temporary.replace(checkpoint_path)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return result
 
 
 def _train_probe_grid(
@@ -801,6 +993,8 @@ def _train_probe_grid(
     max_parallel_probes: int,
     gpu_memory_reserve_bytes: int,
     min_gpu_memory_per_worker_bytes: int,
+    checkpoint_dir: Path | None = None,
+    resume_fingerprint: str | None = None,
 ) -> tuple[list[_TrainingResult], int]:
     worker_count = resolve_parallel_probe_workers(
         configurations=configurations,
@@ -837,6 +1031,8 @@ def _train_probe_grid(
                     ),
                     train_ram=train_ram,
                     valid_ram=valid_ram,
+                    checkpoint_dir=checkpoint_dir,
+                    resume_fingerprint=resume_fingerprint,
                 )
             )
             report(
@@ -852,7 +1048,7 @@ def _train_probe_grid(
 
     # Construct CPU modules serially so initialization does not depend on thread
     # scheduling. Each training thread then owns one module and one CUDA stream.
-    models = [
+    models: list[FullyConnectedProbe | None] = [
         FullyConnectedProbe(
             train.embeddings.shape[1],
             train.targets.shape[1],
@@ -886,8 +1082,12 @@ def _train_probe_grid(
                 model=models[config_index],
                 train_ram=train_ram,
                 valid_ram=valid_ram,
+                checkpoint_dir=checkpoint_dir,
+                resume_fingerprint=resume_fingerprint,
             )
         stream.synchronize()
+        # The grid's model list must not retain completed CUDA modules/gradients.
+        models[config_index] = None
         return config_index, result
 
     completed = 0
@@ -949,6 +1149,10 @@ def evaluate_task(
     load_data_in_memory: bool = False,
     max_ram_cache_bytes: int = 0,
     pin_memory: bool = True,
+    gpu_cache: bool = True,
+    max_gpu_cache_bytes: int = 0,
+    checkpoint_dir: Path | None = None,
+    resume_fingerprint: str | None = None,
 ) -> dict[str, Any]:
     """Run HEAR validation selection, then evaluate each test fold exactly once."""
 
@@ -977,18 +1181,58 @@ def evaluate_task(
         if target_events_by_split is not None
         else None
     )
-    train_ram, valid_ram, ram_cache_bytes = _materialize_probe_splits(
+    gpu_cache_bytes = 0
+    if max_gpu_cache_bytes < 0:
+        raise ValueError("max_gpu_cache_bytes must be non-negative")
+    if gpu_cache and load_data_in_memory and device.type == "cuda":
+        workers = resolve_parallel_probe_workers(
+            configurations=configurations,
+            input_dim=first_train.embeddings.shape[1],
+            output_dim=first_train.targets.shape[1],
+            device=device,
+            max_parallel=max_parallel_probes,
+            gpu_memory_reserve_bytes=gpu_memory_reserve_bytes,
+            min_gpu_memory_per_worker_bytes=min_gpu_memory_per_worker_bytes,
+        )
+        workspace = estimate_probe_workspace(
+            configurations,
+            first_train.embeddings.shape[1],
+            first_train.targets.shape[1],
+            max_parallel=workers,
+            minimum_bytes=min_gpu_memory_per_worker_bytes,
+        )
+        free_memory, _ = torch.cuda.mem_get_info(device)
+        gpu_cache_bytes = max(0, free_memory - workspace - gpu_memory_reserve_bytes)
+        if max_gpu_cache_bytes:
+            gpu_cache_bytes = min(gpu_cache_bytes, max_gpu_cache_bytes)
+
+    def materialize(
+        train: SplitArrays, valid: SplitArrays
+    ) -> tuple[_RamSplit | None, _RamSplit | None, int]:
+        return _materialize_probe_splits(
+            train,
+            valid,
+            enabled=load_data_in_memory,
+            max_ram_cache_bytes=max_ram_cache_bytes,
+            pin_memory=pin_memory and device.type == "cuda",
+            device=device,
+            gpu_cache_bytes=gpu_cache_bytes,
+        )
+
+    train_ram, valid_ram, ram_cache_bytes = materialize(
         first_train,
         first_valid,
-        enabled=load_data_in_memory,
-        max_ram_cache_bytes=max_ram_cache_bytes,
-        pin_memory=pin_memory and device.type == "cuda",
     )
     ram_cache_enabled = train_ram is not None and valid_ram is not None
+    gpu_cache_enabled = ram_cache_enabled and train_ram.embeddings.device.type == "cuda"
     if progress_callback is not None and load_data_in_memory:
         detail = (
             f"loaded {ram_cache_bytes / 1024**3:.2f} GiB into "
-            f"{'pinned ' if ram_cache_enabled and train_ram.pinned else ''}RAM"
+            + (
+                "GPU memory"
+                if gpu_cache_enabled
+                else f"{'pinned ' if ram_cache_enabled and train_ram.pinned else ''}RAM"
+            )
             if ram_cache_enabled
             else (
                 f"kept memory maps; {ram_cache_bytes / 1024**3:.2f} GiB "
@@ -1023,7 +1267,10 @@ def evaluate_task(
         max_parallel_probes=max_parallel_probes,
         gpu_memory_reserve_bytes=gpu_memory_reserve_bytes,
         min_gpu_memory_per_worker_bytes=min_gpu_memory_per_worker_bytes,
+        checkpoint_dir=checkpoint_dir,
+        resume_fingerprint=resume_fingerprint,
     )
+    del train_ram, valid_ram
     mode = (
         score_mode(str(metadata["evaluation"][0]))
         if metadata.get("use_scoring_for_early_stopping", True)
@@ -1037,12 +1284,19 @@ def evaluate_task(
 
     trained = [best]
     for fold_index, fold in enumerate(fold_splits[1:], start=2):
+        fold_train = combine_splits(splits, fold["train"])
+        fold_valid = combine_splits(splits, fold["valid"])
+        train_ram, valid_ram, _ = materialize(fold_train, fold_valid)
         trained.append(
             _train_probe(
                 metadata=metadata,
                 label_to_idx=label_to_idx,
-                train=combine_splits(splits, fold["train"]),
-                valid=combine_splits(splits, fold["valid"]),
+                train=fold_train,
+                valid=fold_valid,
+                train_ram=train_ram,
+                valid_ram=valid_ram,
+                checkpoint_dir=checkpoint_dir,
+                resume_fingerprint=resume_fingerprint,
                 valid_target_events=(
                     _target_events(target_events_by_split, fold["valid"])
                     if target_events_by_split is not None
@@ -1055,6 +1309,8 @@ def evaluate_task(
                 progress_detail=f"fold {fold_index}/{len(fold_splits)}",
             )
         )
+
+        del train_ram, valid_ram
 
     test_results: dict[str, dict[str, float]] = {}
     for fold_index, (fold, training_result) in enumerate(
@@ -1080,12 +1336,17 @@ def evaluate_task(
         ).to(device)
         validate_module_device(model, device, role="probe")
         model.load_state_dict(training_result.state_dict, strict=True)
+        # Cache test rows once; the empty companion avoids duplicating the test split.
+        empty = SplitArrays(test.embeddings[:0], test.targets[:0], [], None)
+        test_ram, _, _ = materialize(test, empty)
         predictions, test_loss = _predict(
             model,
             test,
             batch_size=training_result.config.batch_size,
             device=device,
+            ram_split=test_ram,
         )
+        del test_ram
         scores, _ = _score_predictions(
             metadata=metadata,
             label_to_idx=label_to_idx,
@@ -1143,6 +1404,7 @@ def evaluate_task(
         "embedding_path": "" if embedding_path is None else str(embedding_path),
         "parallel_probe_workers": parallel_probe_workers,
         "ram_cached_embeddings": ram_cache_enabled,
+        "gpu_cached_embeddings": gpu_cache_enabled,
         "ram_cache_bytes": ram_cache_bytes if ram_cache_enabled else 0,
     }
     # Convenience alias for simple train/valid/test tasks.

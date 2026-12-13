@@ -17,8 +17,13 @@ ema:
 
 spectrogram_adjustment_mode: truncate # choices: "pad", "truncate"
 compile: false
+# Fuse flat hard-target CE + z-loss during training; evaluation remains eager.
+compile_loss: false
 # null retains all supported children; use [encoder, predictor] for selective compilation.
 compile_modules: null
+compile_options: null
+# 0 retains per-step distributed metrics; positive values average optimizer-step windows.
+train_metric_interval: 0
 
 criterion:
   _target_: torch.nn.CrossEntropyLoss
@@ -48,7 +53,7 @@ rvq:
   loss_reduction: mean
 
 net:
-  residual_type: standard # choices: "standard", "full_attnres"
+  residual_type: standard # choices: "standard", "full_attnres", "dca"
 
   spectrogram:
     sample_rate: ${data.target_sample_rate}

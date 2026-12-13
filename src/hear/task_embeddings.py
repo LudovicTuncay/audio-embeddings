@@ -7,11 +7,12 @@ import multiprocessing
 import os
 import shutil
 from collections import deque
-from collections.abc import Callable
-from concurrent.futures import Future, ProcessPoolExecutor
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Protocol
+from typing import Any, BinaryIO, Mapping, Protocol
 
 import numpy as np
 import soundfile as sf
@@ -117,7 +118,8 @@ def _prepared_waveforms(
     preprocessor: HearAudioPreprocessor,
     num_workers: int,
     prefetch_factor: int,
-):
+    executor: ProcessPoolExecutor | None = None,
+) -> Iterator[torch.Tensor]:
     if num_workers == 1:
         for audio_path in audio_paths:
             yield _prepare_audio_serially(audio_path, preprocessor)
@@ -125,27 +127,152 @@ def _prepared_waveforms(
 
     context = multiprocessing.get_context("spawn")
     max_pending = num_workers * prefetch_factor
-    with ProcessPoolExecutor(
-        max_workers=num_workers,
-        mp_context=context,
-        initializer=_initialize_audio_worker,
-        initargs=(
-            preprocessor.target_sample_rate,
-            preprocessor.expected_source_sample_rate,
-            preprocessor.channel_policy,
-        ),
+    with (
+        nullcontext(executor)
+        if executor is not None
+        else ProcessPoolExecutor(
+            max_workers=num_workers,
+            mp_context=context,
+            initializer=_initialize_audio_worker,
+            initargs=(
+                preprocessor.target_sample_rate,
+                preprocessor.expected_source_sample_rate,
+                preprocessor.channel_policy,
+            ),
+        )
     ) as executor:
         remaining = iter(audio_paths)
         pending: deque[Future[np.ndarray]] = deque()
         for _ in range(min(max_pending, len(audio_paths))):
             pending.append(executor.submit(_decode_and_prepare_audio, next(remaining)))
         while pending:
-            yield torch.from_numpy(pending.popleft().result())
-            try:
-                audio_path = next(remaining)
-            except StopIteration:
-                continue
-            pending.append(executor.submit(_decode_and_prepare_audio, audio_path))
+            waveform = torch.from_numpy(pending.popleft().result())
+            audio_path = next(remaining, None)
+            if audio_path is not None:
+                pending.append(executor.submit(_decode_and_prepare_audio, audio_path))
+            yield waveform
+
+
+class AudioPreparationPool:
+    """Keep CPU workers and their resamplers alive across splits and tasks."""
+
+    def __init__(self, preprocessor: HearAudioPreprocessor, num_workers: int) -> None:
+        self.num_workers = resolve_extraction_workers(num_workers)
+        self.preprocessor = preprocessor
+        self.executor: ProcessPoolExecutor | None = None
+
+    def __enter__(self) -> AudioPreparationPool:
+        if self.num_workers > 1:
+            self.executor = ProcessPoolExecutor(
+                max_workers=self.num_workers,
+                mp_context=multiprocessing.get_context("spawn"),
+                initializer=_initialize_audio_worker,
+                initargs=(
+                    self.preprocessor.target_sample_rate,
+                    self.preprocessor.expected_source_sample_rate,
+                    self.preprocessor.channel_policy,
+                ),
+            )
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        if self.executor is not None:
+            self.executor.shutdown(wait=True, cancel_futures=True)
+
+
+def _device_waveforms(
+    waveforms: Iterable[torch.Tensor], device: torch.device
+) -> Iterator[torch.Tensor]:
+    """Stage the next clip while the current clip executes, preserving clip shapes."""
+    if device.type != "cuda":
+        yield from waveforms
+        return
+    stream = torch.cuda.Stream(device=device)
+    iterator = iter(waveforms)
+
+    def stage() -> tuple[torch.Tensor, torch.Tensor, torch.cuda.Event] | None:
+        waveform = next(iterator, None)
+        if waveform is None:
+            return None
+        host = waveform.pin_memory()
+        with torch.cuda.stream(stream):
+            gpu = host.to(device, non_blocking=True)
+            ready = torch.cuda.Event()
+            ready.record(stream)
+        return gpu, host, ready
+
+    pending = stage()
+    try:
+        while pending is not None:
+            current, host, ready = pending
+            compute = torch.cuda.current_stream(device)
+            compute.wait_event(ready)
+            current.record_stream(compute)
+            pending = stage()
+            yield current
+            # Keep the pinned source alive until its copy has completed.
+            ready.synchronize()
+            del host
+    finally:
+        stream.synchronize()
+
+
+def _cpu_output(
+    output: EmbeddingOutput, embedding_type: str, copy_stream: torch.cuda.Stream | None
+):
+    values = (
+        [output.scene_embedding]
+        if embedding_type == "scene"
+        else [output.timestamp_embeddings, output.timestamps_ms]
+    )
+    if copy_stream is None:
+        return [value.detach().cpu() for value in values], None
+    compute = torch.cuda.current_stream(values[0].device)
+    copy_stream.wait_stream(compute)
+    with torch.cuda.stream(copy_stream):
+        host = [
+            torch.empty_like(value, device="cpu", pin_memory=True) for value in values
+        ]
+        for destination, source in zip(host, values, strict=True):
+            destination.copy_(source, non_blocking=True)
+            source.record_stream(copy_stream)
+        event = torch.cuda.Event()
+        event.record(copy_stream)
+    return host, event
+
+
+def _write_output(
+    host: list[torch.Tensor],
+    event: torch.cuda.Event | None,
+    *,
+    embedding_type: str,
+    filename: str,
+    labels: list[Any],
+    label_to_idx: Mapping[str, int],
+    embedding_handle: BinaryIO,
+    target_handle: BinaryIO,
+    filenames: list[str],
+    timestamps: list[np.ndarray],
+    embedding_dim: int,
+) -> int:
+    if event is not None:
+        event.synchronize()
+    if embedding_type == "scene":
+        embeddings = host[0].numpy()[None]
+        targets = _one_hot(labels, label_to_idx)[None]
+    else:
+        embeddings = host[0].numpy()
+        timestamp_values = host[1].numpy().astype(np.float64)
+        targets = _timestamp_targets(labels, timestamp_values, label_to_idx)
+        timestamps.append(timestamp_values)
+    if embeddings.shape[1] != embedding_dim:
+        raise ValueError(
+            f"Encoder returned dimension {embeddings.shape[1]}, expected {embedding_dim}"
+        )
+    _append_array(embedding_handle, embeddings)
+    _append_array(target_handle, targets)
+    filenames.extend([Path(filename).name] * len(embeddings))
+    return len(embeddings)
 
 
 def embedding_cache_fingerprint(
@@ -263,6 +390,8 @@ def extract_task_embeddings(
     num_workers: int = 1,
     prefetch_factor: int = 2,
     progress_callback: Callable[[EmbeddingProgress], None] | None = None,
+    audio_pool: AudioPreparationPool | None = None,
+    async_write: bool = True,
 ) -> TaskEmbeddingData:
     """Prepare audio in CPU processes and write ordered one-copy embedding stores."""
 
@@ -270,6 +399,11 @@ def extract_task_embeddings(
     resolved_workers = resolve_extraction_workers(num_workers)
     if prefetch_factor <= 0:
         raise ValueError(f"prefetch_factor must be positive, got {prefetch_factor}")
+    if audio_pool is not None and (
+        audio_pool.num_workers != resolved_workers
+        or audio_pool.preprocessor.provenance() != preprocessor.provenance()
+    ):
+        raise ValueError("Audio preparation pool does not match extraction settings")
     metadata = json.loads((task_path / "task_metadata.json").read_text())
     label_to_idx = _label_vocabulary(task_path)
     task_name = str(metadata.get("task_name", task_path.name))
@@ -316,77 +450,111 @@ def extract_task_embeddings(
         progress_callback(
             EmbeddingProgress(task_name, completed_files, total_files, "extracting")
         )
-    for split_name in metadata["splits"]:
-        split_data = json.loads((task_path / f"{split_name}.json").read_text())
-        split_dir = cache_dir / split_name
-        split_dir.mkdir(parents=True)
-        filenames: list[str] = []
-        timestamps: list[np.ndarray] = []
-        count = 0
-        with (
-            (split_dir / "embeddings.f32").open("wb") as embedding_handle,
-            (split_dir / "targets.f32").open("wb") as target_handle,
-        ):
-            split_items = list(split_data.items())
-            audio_paths = [
-                (task_path / str(HEAR_EXPECTED_SAMPLE_RATE) / split_name / filename)
-                for filename, _ in split_items
-            ]
-            waveforms = _prepared_waveforms(
-                audio_paths,
-                preprocessor=preprocessor,
-                num_workers=resolved_workers,
-                prefetch_factor=prefetch_factor,
+    with ExitStack() as stack:
+        if audio_pool is None:
+            audio_pool = stack.enter_context(
+                AudioPreparationPool(preprocessor, resolved_workers)
             )
-            for (filename, labels), waveform in zip(
-                split_items, waveforms, strict=True
-            ):
-                # Resampling and channel conversion have completed before the model
-                # sees the waveform. Adapter padding, phases, frontend, and windows
-                # therefore all operate at the declared model sampling rate.
-                output = model.extract_one(waveform)
-                if embedding_type == "scene":
-                    embeddings = output.scene_embedding.detach().cpu().numpy()[None]
-                    targets = _one_hot(labels, label_to_idx)[None]
-                    output_filenames = [Path(filename).name]
-                elif embedding_type == "event":
-                    embeddings = output.timestamp_embeddings.detach().cpu().numpy()
-                    timestamp_values = (
-                        output.timestamps_ms.detach().cpu().numpy().astype(np.float64)
-                    )
-                    targets = _timestamp_targets(labels, timestamp_values, label_to_idx)
-                    output_filenames = [Path(filename).name] * len(embeddings)
-                    timestamps.append(timestamp_values)
-                else:
-                    raise ValueError(f"Unknown HEAR embedding type {embedding_type!r}")
-                if embeddings.shape[1] != model.embedding_dim:
-                    raise ValueError(
-                        f"Encoder returned dimension {embeddings.shape[1]}, "
-                        f"expected {model.embedding_dim}"
-                    )
-                _append_array(embedding_handle, embeddings)
-                _append_array(target_handle, targets)
-                filenames.extend(output_filenames)
-                count += embeddings.shape[0]
-                completed_files += 1
-                if progress_callback is not None:
-                    progress_callback(
-                        EmbeddingProgress(
-                            task_name,
-                            completed_files,
-                            total_files,
-                            "extracting",
-                        )
-                    )
-        (split_dir / "dimensions.json").write_text(
-            json.dumps([count, model.embedding_dim, len(label_to_idx)]) + "\n"
+        writer = (
+            stack.enter_context(
+                ThreadPoolExecutor(max_workers=1, thread_name_prefix="hear-writer")
+            )
+            if async_write
+            else None
         )
-        (split_dir / "filenames.json").write_text(json.dumps(filenames) + "\n")
-        if embedding_type == "event":
-            np.save(
-                split_dir / "timestamps.f64.npy",
-                np.concatenate(timestamps).astype(np.float64),
+        device = getattr(model, "device", torch.device("cpu"))
+        copy_stream = (
+            torch.cuda.Stream(device=device)
+            if async_write and device.type == "cuda"
+            else None
+        )
+        for split_name in metadata["splits"]:
+            split_data = json.loads((task_path / f"{split_name}.json").read_text())
+            split_dir = cache_dir / split_name
+            split_dir.mkdir(parents=True)
+            filenames: list[str] = []
+            timestamps: list[np.ndarray] = []
+            count = 0
+            with (
+                (split_dir / "embeddings.f32").open("wb") as embedding_handle,
+                (split_dir / "targets.f32").open("wb") as target_handle,
+            ):
+                split_items = list(split_data.items())
+                audio_paths = [
+                    (task_path / str(HEAR_EXPECTED_SAMPLE_RATE) / split_name / filename)
+                    for filename, _ in split_items
+                ]
+                waveforms = _prepared_waveforms(
+                    audio_paths,
+                    preprocessor=preprocessor,
+                    num_workers=resolved_workers,
+                    prefetch_factor=prefetch_factor,
+                    executor=audio_pool.executor,
+                )
+                if async_write:
+                    waveforms = _device_waveforms(waveforms, device)
+                pending_writes: deque[Future[int]] = deque()
+                try:
+                    for (filename, labels), waveform in zip(
+                        split_items, waveforms, strict=True
+                    ):
+                        # Resampling and channel conversion have completed before the model
+                        # sees the waveform. Adapter padding, phases, frontend, and windows
+                        # therefore all operate at the declared model sampling rate.
+                        with torch.inference_mode():
+                            output = model.extract_one(waveform)
+                        if embedding_type not in {"scene", "event"}:
+                            raise ValueError(
+                                f"Unknown HEAR embedding type {embedding_type!r}"
+                            )
+                        host, event = _cpu_output(output, embedding_type, copy_stream)
+                        arguments = dict(
+                            embedding_type=embedding_type,
+                            filename=filename,
+                            labels=labels,
+                            label_to_idx=label_to_idx,
+                            embedding_handle=embedding_handle,
+                            target_handle=target_handle,
+                            filenames=filenames,
+                            timestamps=timestamps,
+                            embedding_dim=model.embedding_dim,
+                        )
+                        if writer is None:
+                            count += _write_output(host, event, **arguments)
+                        else:
+                            pending_writes.append(
+                                writer.submit(_write_output, host, event, **arguments)
+                            )
+                            if len(pending_writes) >= 2:
+                                count += pending_writes.popleft().result()
+                        completed_files += 1
+                        if progress_callback is not None:
+                            progress_callback(
+                                EmbeddingProgress(
+                                    task_name,
+                                    completed_files,
+                                    total_files,
+                                    "extracting",
+                                )
+                            )
+                finally:
+                    write_error = None
+                    for future in pending_writes:
+                        try:
+                            count += future.result()
+                        except Exception as error:
+                            write_error = error
+                    if write_error is not None:
+                        raise write_error
+            (split_dir / "dimensions.json").write_text(
+                json.dumps([count, model.embedding_dim, len(label_to_idx)]) + "\n"
             )
+            (split_dir / "filenames.json").write_text(json.dumps(filenames) + "\n")
+            if embedding_type == "event":
+                np.save(
+                    split_dir / "timestamps.f64.npy",
+                    np.concatenate(timestamps).astype(np.float64),
+                )
 
     manifest_path.write_text(
         json.dumps(

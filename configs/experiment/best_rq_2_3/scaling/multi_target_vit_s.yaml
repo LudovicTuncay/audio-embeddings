@@ -1,0 +1,16 @@
+# @package _global_
+defaults:
+  - /experiment/best_rq_2_3/scaling/multi_target_vit_b
+  - _self_
+
+run_name_prefix: best-rq-2-3-vit-s-multi-target
+# Same WSD schedule, checkpoint retention, and time budget as ViT-B.
+# Start a new trajectory; B/L pilot checkpoints have incompatible dimensions.
+model:
+  net:
+    patch_embed:
+      embed_dim: 384
+    encoder:
+      embed_dim: 384
+      depth: 12
+      num_heads: 6

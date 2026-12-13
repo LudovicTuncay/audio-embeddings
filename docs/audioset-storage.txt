@@ -1,0 +1,68 @@
+AudioSet 16 kHz int16 storage
+
+AudioSetDataModule accepts both the original 32 kHz int16 HDF5 files and converted
+16 kHz files. It reads the file's sample_rate attribute; when source and target
+rates match, no resampling filter is constructed. Existing filenames and Hydra
+configs continue to work after a verified in-place conversion.
+
+Converted format: audio_storage_format="scaled_int16_v1"
+- waveform: int16 [clips, samples], full original duration at 16 kHz.
+  New conversions use uncompressed one-clip chunks for incremental disk growth;
+  both contiguous and chunked HDF5 layouts are supported by the loader.
+- waveform_scale: float32 [clips], four bytes per clip, not float32 audio.
+- Normalized model input = waveform.astype(float32) / 32768 * waveform_scale.
+- sample_rate: 16000. Original sample rate is recorded separately.
+- audio_name, target, row order and other original metadata are preserved.
+  Existing silent-file exclusion CSV indices retain their meaning.
+- conversion_sha256: per-block checksum of PCM and scale bytes.
+
+The optional scale defaults to one for legacy files. Sinc resampling can produce
+peaks outside [-1, 1]. Clips with such peaks receive a scale slightly above one
+before int16 quantization. The loader reverses this scale, avoiding hard clipping
+or permanent loudness normalization. Ordinary int16 rounding error remains; the
+per-sample error is approximately at most scale / 65536. No float32 waveforms are
+stored. Metadata overhead is a few bytes per clip; waveform storage is halved.
+
+Both CPU loading and data.gpu_resample=true support the format. In the latter
+case workers return PCM plus waveform_scale; on_after_batch_transfer normalizes
+and restores amplitude, removing the transport metadata. With a 16 kHz target,
+it performs no resampling. Codebook training also passes the scale to resample_pcm.
+Custom scripts consuming deferred int16 batches must do the same. Direct HDF5
+consumers outside this repository must implement the formula above.
+
+Convert a validation subset without modifying the original:
+uv run scripts/resample_audioset.py data/AudioSet/balanced_train_soxrhq.h5 --output /tmp/audioset-validation.h5 --limit-rows 128 --workers 2
+
+Convert all local splits, one file at a time, keeping their existing filenames:
+uv run scripts/resample_audioset.py data/AudioSet/balanced_train_soxrhq.h5 data/AudioSet/eval_soxrhq.h5 data/AudioSet/full_unbal_bal_train_wav.h5 --replace --workers 6
+
+Optional GPU-assisted conversion uses full FP32 filtering (TF32 disabled), while
+still writing only int16 PCM and scalar metadata. On a machine with an available
+CUDA GPU, add --device cuda; workers can share the GPU. Independent verification
+always recomputes sample rows on CPU. A valid partial file can resume with a
+different worker count or device; the filter parameters and format stay the same.
+
+Safety and recovery
+The original stays intact until all output audio/scales pass checksum verification,
+all labels/names are compared with the source, and 128 random clips plus endpoints
+are independently resampled and checked against int16 rounding bounds. Only then
+is the temporary file atomically renamed over the original. The old inode is
+released; no backup or float32 waveform copy is retained. Existing open readers
+may retain the old inode until they close, so do not convert during a training job.
+
+A sibling .16000hz.partial file records durable progress every 15 seconds. Rerun
+the same command/settings to resume a valid partial file; source size, mtime and
+inode are checked. Output hashes detect damaged completed blocks and prevent
+replacement. A process/power failure that corrupts HDF5 itself may require removing
+the partial file and starting again; the original is still intact before rename.
+Already-target-rate source files are left unchanged with --replace.
+
+Allow temporary free space for one destination (about half the largest original
+plus metadata), not another full-resolution copy. --limit-rows cannot be used with
+--replace. Keep the adjacent .resampling.json manifest as a conversion audit.
+
+Regression coverage:
+uv run --group dev pytest tests/test_audioset_conversion.py tests/test_training_optimization_options.py -q
+
+Historical resampling benchmarks assume a 32 kHz source. Once originals are
+replaced, their original baseline cannot be reproduced without those source files.

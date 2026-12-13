@@ -8,6 +8,7 @@ from timm.layers import build_sincos2d_pos_embed
 from src.models.components.rope import RotaryEmbedding1D
 from src.models.components.rope import RotaryEmbedding2D
 from src.models.components.transformer import build_norm_layer
+from src.models.components.transformer import DepthRouter
 from src.models.components.transformer import FullAttentionResidual
 from src.models.components.transformer import RoPEBlock
 
@@ -50,6 +51,14 @@ class ViT(nn.Module):
         rope_mode (str | None): RoPE axes ("2d" or temporal "1d"). ``None``
             or ``"auto"`` selects 1D when the patch height equals the image height,
             otherwise 2D.
+        sdpa_backend (str | None): Preferred fused attention kernel ("flash",
+            "efficient", "cudnn" or "math"); None keeps PyTorch's selection.
+        num_registers (int): Learnable register tokens (Darcet et al., 2023) prepended
+            to the sequence; they take part in attention without a position and are
+            removed from the output, so the output keeps one token per input patch.
+        num_passes (int): Number of weight-shared passes, including the first.
+        feedback (str): Inter-pass fusion: "plain", "additive", or "gated".
+            Recurrent passes require RoPE and retain the original position IDs.
     """
 
     def __init__(
@@ -77,9 +86,31 @@ class ViT(nn.Module):
         rope_mode: str | None = "2d",
         residual_type: str = "standard",
         norm_eps: float | None = None,
+        sdpa_backend: str | None = None,
+        num_registers: int = 0,
+        num_passes: int = 1,
+        feedback: str = "plain",
+        dca_history: int = 4,
     ):
         super().__init__()
         self.embed_dim = embed_dim
+        if (
+            isinstance(num_passes, bool)
+            or not isinstance(num_passes, int)
+            or num_passes < 1
+        ):
+            raise ValueError("num_passes must be a positive integer")
+        if feedback not in {"plain", "additive", "gated"}:
+            raise ValueError("feedback must be 'plain', 'additive', or 'gated'")
+        if num_passes == 1 and feedback != "plain":
+            raise ValueError("Feedback projections require num_passes > 1")
+        if num_passes > 1 and pos_embed_type != "rope":
+            raise ValueError("Recurrent ViT currently requires pos_embed_type='rope'")
+        self.num_passes = num_passes
+        self.feedback = feedback
+        if num_registers < 0:
+            raise ValueError(f"num_registers must be >= 0, got {num_registers}")
+        self.num_registers = int(num_registers)
         self.num_patches = num_patches
         self.grid_size = (img_size[0] // patch_size[0], img_size[1] // patch_size[1])
         self.pos_embed_type = pos_embed_type
@@ -93,11 +124,19 @@ class ViT(nn.Module):
         self.norm_type = norm_type
         self.mlp_type = mlp_type
         self.residual_type = residual_type.strip().lower().replace("-", "_")
-        if self.residual_type not in {"standard", "full_attnres"}:
+        if self.residual_type not in {"standard", "full_attnres", "dca"}:
             raise ValueError(
                 f"Unknown residual_type={residual_type!r}; expected 'standard' "
-                "or 'full_attnres'"
+                "or 'full_attnres' or 'dca'"
             )
+
+        if (
+            not isinstance(dca_history, int)
+            or isinstance(dca_history, bool)
+            or dca_history < 1
+        ):
+            raise ValueError("dca_history must be a positive integer")
+        self.dca_history = dca_history
 
         # Positional Embeddings
         if pos_embed_type == "rope":
@@ -151,6 +190,8 @@ class ViT(nn.Module):
                     act_layer=act_layer,
                     rope=self.rope,
                     residual_type=self.residual_type,
+                    dca_sources=min(i + 1, dca_history + 2),
+                    sdpa_backend=sdpa_backend,
                 )
                 for i in range(depth)
             ]
@@ -168,7 +209,33 @@ class ViT(nn.Module):
             else None
         )
 
+        self.dca_readout = (
+            DepthRouter(min(depth + 1, dca_history + 2), embed_dim)
+            if self.residual_type == "dca"
+            else None
+        )
+        self.registers = (
+            nn.Parameter(torch.zeros(1, self.num_registers, embed_dim))
+            if self.num_registers
+            else None
+        )
+
         self.apply(self._init_weights)
+        if self.registers is not None:
+            nn.init.trunc_normal_(self.registers, std=0.02)
+
+        # Preserve the initialization stream for the predictor and other shared
+        # components across ablations with the same seed. One set of projections
+        # is reused for every feedback pass; the encoder blocks are never copied.
+        self.feedback_state: nn.Linear | None = None
+        self.feedback_gate: nn.Linear | None = None
+        if num_passes > 1 and feedback != "plain":
+            with torch.random.fork_rng(devices=[]):
+                self.feedback_state = nn.Linear(embed_dim, embed_dim, bias=False)
+                self._init_weights(self.feedback_state)
+                if feedback == "gated":
+                    self.feedback_gate = nn.Linear(embed_dim, embed_dim, bias=False)
+                    self._init_weights(self.feedback_gate)
 
     def _init_weights(self, m: nn.Module) -> None:
         if isinstance(m, nn.Linear):
@@ -182,6 +249,35 @@ class ViT(nn.Module):
             nn.init.constant_(m.weight, 1.0)
 
     def forward(
+        self,
+        x: torch.Tensor,
+        pos_ids: Optional[torch.Tensor] = None,
+        add_pos_embed: bool = True,
+        grid_size: Optional[Tuple[int, int]] = None,
+    ) -> torch.Tensor:
+        """Refine the same tokens without detaching states or shifting positions."""
+        if x.ndim != 3 or x.shape[-1] != self.embed_dim:
+            raise ValueError(
+                f"ViT expects [B, N, {self.embed_dim}], got {tuple(x.shape)}"
+            )
+        original = x
+        # The gate is anchored to the original patch embeddings on every pass.
+        gate = (
+            self.feedback_gate(original).sigmoid()
+            if self.feedback_gate is not None
+            else None
+        )
+        for pass_index in range(self.num_passes):
+            if pass_index and self.feedback_state is not None:
+                state = self.feedback_state(x)
+                fused = state * gate if gate is not None else original + state
+                # Affine-free normalization adds no trainable parameters. The
+                # plain loop feeds back the already-normalized ViT output directly.
+                x = torch.nn.functional.rms_norm(fused, (self.embed_dim,), eps=1e-6)
+            x = self._forward_once(x, pos_ids, add_pos_embed, grid_size)
+        return x
+
+    def _forward_once(
         self,
         x: torch.Tensor,
         pos_ids: Optional[torch.Tensor] = None,
@@ -247,7 +343,22 @@ class ViT(nn.Module):
             B, N, D = x.shape
             pos_ids = torch.arange(N, device=device)
 
-        if self.residual_type == "full_attnres":
+        if self.registers is not None:
+            x = torch.cat([self.registers.expand(x.shape[0], -1, -1), x], dim=1)
+
+        if self.dca_readout is not None:
+            # Keep the original patch embedding, sum older block updates, and
+            # expose the most recent k updates individually (paper section 3.1).
+            history = [x]
+            for block in self.blocks:
+                update = block.dca_update(
+                    torch.stack(history), pos_ids, current_grid_size
+                )
+                history.append(update)
+                if len(history) > self.dca_history + 2:
+                    history[1:3] = [history[1] + history[2]]
+            x = self.dca_readout(torch.stack(history))
+        elif self.residual_type == "full_attnres":
             values = [x]
             for block in self.blocks:
                 if block.attention_residual is None or block.mlp_residual is None:
@@ -273,4 +384,6 @@ class ViT(nn.Module):
                 x = block(x, pos_ids=pos_ids, grid_size=current_grid_size)
 
         x = self.norm(x)
+        if self.registers is not None:
+            x = x[:, self.num_registers :]
         return x

@@ -77,6 +77,10 @@ def test_portable_artifact_uses_experiment_name_and_loads_inference_only(
     tmp_path: Path,
 ) -> None:
     config, module = _tiny_config()
+    config["config_recovery"] = {
+        "source": "wandb-metadata.json",
+        "git_revision": "a" * 40,
+    }
     checkpoint = tmp_path / "best-step-000123.ckpt"
     torch.save(
         {
@@ -117,6 +121,7 @@ def test_portable_artifact_uses_experiment_name_and_loads_inference_only(
     assert manifest["adapter"]["model_target"].endswith("BestRQ2Module")
     assert manifest["checkpoint"]["step"] == 123
     assert manifest["git_revision"] == "training-revision-abc123"
+    assert manifest["config_recovery"] == config["config_recovery"]
     assert "exporter_git_revision" in manifest
     assert manifest["wandb_run"] == {
         "checkpoint_name": "checkpoints/last.safetensors",

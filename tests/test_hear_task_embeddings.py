@@ -11,6 +11,7 @@ from src.hear.task_embeddings import embedding_cache_fingerprint
 from src.hear.task_embeddings import EmbeddingProgress
 from src.hear.task_embeddings import extract_task_embeddings
 from src.hear.task_embeddings import resolve_extraction_workers
+from src.hear.task_embeddings import AudioPreparationPool
 
 
 def _write_scene_task(root: Path) -> None:
@@ -169,3 +170,75 @@ def test_extract_timestamp_task_keeps_event_times_in_milliseconds(
         "start": 5.0,
         "end": 25.0,
     }
+
+
+@pytest.mark.parametrize("event_task", [False, True])
+def test_async_writer_preserves_embedding_bytes_and_cache_reuse(tmp_path, event_task):
+    task = tmp_path / "task"
+    task.mkdir()
+    (_write_event_task if event_task else _write_scene_task)(task)
+    arguments = dict(
+        task_path=task,
+        preprocessor=HearAudioPreprocessor(16000),
+        extraction_preset="native_one_phase",
+        artifact_fingerprint="same",
+    )
+    for async_write in (False, True):
+        extract_task_embeddings(
+            **arguments,
+            cache_dir=tmp_path / str(async_write),
+            model=DummyEmbeddingModel(sample_rate=16000, embedding_dim=4),
+            async_write=async_write,
+        )
+    for name in ("train", "valid", "test"):
+        for filename in (
+            "embeddings.f32",
+            "targets.f32",
+            "filenames.json",
+            "dimensions.json",
+        ):
+            assert (tmp_path / "True" / name / filename).read_bytes() == (
+                tmp_path / "False" / name / filename
+            ).read_bytes()
+        if event_task:
+            assert (tmp_path / "True" / name / "timestamps.f64.npy").read_bytes() == (
+                tmp_path / "False" / name / "timestamps.f64.npy"
+            ).read_bytes()
+    unused = DummyEmbeddingModel(sample_rate=16000, embedding_dim=4)
+    extract_task_embeddings(**arguments, cache_dir=tmp_path / "True", model=unused)
+    assert unused.seen_sample_lengths == []
+
+
+@pytest.mark.integration
+def test_persistent_audio_pool_matches_serial_across_tasks(tmp_path):
+    preprocessor = HearAudioPreprocessor(16000)
+    with AudioPreparationPool(preprocessor, 2) as pool:
+        executor = pool.executor
+        for index in range(2):
+            task = tmp_path / f"task{index}"
+            task.mkdir()
+            _write_scene_task(task)
+            kwargs = dict(
+                task_path=task,
+                preprocessor=preprocessor,
+                extraction_preset="native_one_phase",
+                artifact_fingerprint="pool",
+            )
+            serial = extract_task_embeddings(
+                **kwargs,
+                cache_dir=tmp_path / f"serial{index}",
+                model=DummyEmbeddingModel(sample_rate=16000, embedding_dim=4),
+                num_workers=1,
+            )
+            parallel = extract_task_embeddings(
+                **kwargs,
+                cache_dir=tmp_path / f"parallel{index}",
+                model=DummyEmbeddingModel(sample_rate=16000, embedding_dim=4),
+                num_workers=2,
+                audio_pool=pool,
+            )
+            assert pool.executor is executor
+            for name in serial.splits:
+                np.testing.assert_array_equal(
+                    serial.splits[name].embeddings, parallel.splits[name].embeddings
+                )

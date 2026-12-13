@@ -1,11 +1,38 @@
+import shutil
+from pathlib import Path
 from typing import Any, Dict
 
+from lightning.pytorch.loggers import WandbLogger
 from lightning_utilities.core.rank_zero import rank_zero_only
 from omegaconf import OmegaConf
 
 from src.utils import pylogger
 
 log = pylogger.RankedLogger(__name__, rank_zero_only=True)
+
+
+@rank_zero_only
+def upload_hydra_snapshot(logger: WandbLogger, output_dir: Path) -> None:
+    """Keep actual config files inside each W&B run, including offline runs.
+
+    W&B save normally symlinks external files. Copy snapshots into the run's
+    files directory first so offline sync survives moving the run directory.
+    """
+    hydra_dir = output_dir / ".hydra"
+    if not hydra_dir.is_dir():
+        return
+    experiment = logger.experiment
+    files_dir = Path(experiment.dir)
+    for source in hydra_dir.iterdir():
+        if not source.is_file():
+            continue
+        target = files_dir / ".hydra" / source.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if source.absolute() != target.absolute():
+            if target.is_symlink():
+                target.unlink()
+            shutil.copy2(source, target)
+        experiment.save(str(target), policy="now", base_path=str(files_dir))
 
 
 @rank_zero_only

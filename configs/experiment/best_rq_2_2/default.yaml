@@ -6,3 +6,4 @@ defaults:
 
 data:
   return_keys: [waveform]
+  train_drop_last: true

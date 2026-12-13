@@ -183,7 +183,9 @@ class MaskingGenerator:
         mask_indices = torch.topk(flat_scores, k=target_masked, largest=True).indices
 
         mask = torch.zeros(num_patches, dtype=torch.bool, device=device)
-        mask[mask_indices] = True
+        # index_fill_ takes a host scalar; `mask[idx] = True` copies a CPU tensor
+        # to the device and synchronizes the stream every step.
+        mask.index_fill_(0, mask_indices, True)
         return mask, mask_indices
 
     def _generate_score_field(

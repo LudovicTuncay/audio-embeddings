@@ -14,6 +14,45 @@ from src.models.components.rope import RotaryEmbedding1D
 from src.models.components.rope import RotaryEmbedding2D
 
 
+class BufferedDropPath(DropPath):
+    """timm DropPath with the drop rate held in a buffer instead of a float.
+
+    Dynamo guards on Python float attributes, so blocks that differ only in their
+    stochastic-depth rate would each compile separately; with a buffer they share
+    one graph under per-block compilation. Same masking and scaling as timm.
+    """
+
+    def __init__(self, drop_prob: float = 0.0) -> None:
+        super().__init__(drop_prob)
+        self.register_buffer(
+            "keep_prob", torch.tensor(1.0 - drop_prob), persistent=False
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if not self.training:
+            return x
+        shape = (x.shape[0],) + (1,) * (x.ndim - 1)
+        random_tensor = x.new_empty(shape).bernoulli_(self.keep_prob)
+        return x * random_tensor.div_(self.keep_prob)
+
+
+class DepthRouter(nn.Module):
+    """GRN-v3 (Heddes et al.): per-source channel weights plus token-dependent gates."""
+
+    def __init__(self, sources: int, dim: int) -> None:
+        super().__init__()
+        self.base = nn.Parameter(torch.ones(sources, dim))
+        self.direction = nn.Parameter(torch.zeros(dim))
+
+    def forward(self, history: torch.Tensor) -> torch.Tensor:
+        # Choose the right derivative of ReLU at zero so an initially neutral
+        # router can learn its dynamic weights on the first backward pass.
+        scores = history @ self.direction.to(history.dtype)
+        gates = torch.where(scores >= 0, scores, 0.0)
+        weights = self.base.to(history.dtype)[:, None, None, :] + gates.unsqueeze(-1)
+        return (weights * history).sum(dim=0)
+
+
 class FullAttentionResidual(nn.Module):
     """Softmax attention over all preceding outputs along model depth."""
 
@@ -181,13 +220,15 @@ class RoPEBlock(nn.Module):
         rope: RotaryEmbedding1D | RotaryEmbedding2D | None = None,
         residual_type: str = "standard",
         norm_eps: float | None = None,
+        sdpa_backend: str | None = None,
+        dca_sources: int = 1,
     ) -> None:
         super().__init__()
         self.residual_type = residual_type.strip().lower().replace("-", "_")
-        if self.residual_type not in {"standard", "full_attnres"}:
+        if self.residual_type not in {"standard", "full_attnres", "dca"}:
             raise ValueError(
                 f"Unknown residual_type={residual_type!r}; expected 'standard' "
-                "or 'full_attnres'"
+                "or 'full_attnres' or 'dca'"
             )
         self.norm1 = build_norm_layer(
             dim=dim,
@@ -205,6 +246,7 @@ class RoPEBlock(nn.Module):
             rope=rope,
             qk_norm=qk_norm,
             qk_norm_type=qk_norm_type,
+            sdpa_backend=sdpa_backend,
         )
         self.norm2 = build_norm_layer(
             dim=dim,
@@ -220,13 +262,38 @@ class RoPEBlock(nn.Module):
             drop=proj_drop,
             bias=mlp_bias,
         )
-        self.drop_path = DropPath(drop_path) if drop_path > 0.0 else nn.Identity()
+        self.drop_path = (
+            BufferedDropPath(drop_path) if drop_path > 0.0 else nn.Identity()
+        )
+        self.depth_routers = (
+            nn.ModuleList(DepthRouter(dca_sources, dim) for _ in range(3))
+            if self.residual_type == "dca"
+            else None
+        )
         if self.residual_type == "full_attnres":
             self.attention_residual = FullAttentionResidual(dim)
             self.mlp_residual = FullAttentionResidual(dim)
         else:
             self.attention_residual = None
             self.mlp_residual = None
+
+    def dca_update(
+        self,
+        history: torch.Tensor,
+        pos_ids: torch.Tensor | None,
+        grid_size: tuple[int, int],
+    ) -> torch.Tensor:
+        """Return the block contribution, keeping the routed query on the MLP skip."""
+        query, key, value = (router(history) for router in self.depth_routers)
+        attention = self.drop_path(
+            self.attn(
+                self.norm1(query),
+                pos_ids=pos_ids,
+                grid_size=grid_size,
+                kv_inputs=(self.norm1(key), self.norm1(value)),
+            )
+        )
+        return attention + self.mlp_output(query + attention)
 
     def attention_output(
         self,

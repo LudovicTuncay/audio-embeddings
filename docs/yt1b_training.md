@@ -106,7 +106,7 @@ Slurm names include the model, both source percentages, and the training step
 budget. Workers default to eight outside Slurm and use `SLURM_CPUS_PER_TASK`
 inside an allocation.
 
-Validation runs every 5,000 training batches. The resumable `last.ckpt` is
+Validation runs every 10,000 training batches. The resumable `last.ckpt` is
 updated every 5,000 optimizer steps, without waiting for an epoch boundary.
 The standard Slurm launcher stops training before the allocation expires, so
 200,000 steps may require a longer allocation or resuming with `ckpt_path=...`.
@@ -115,6 +115,85 @@ All four recipes retain the standard AudioSet-fitted k-means codebook. Thus,
 the 100% YT1B recipe uses only YT1B training audio but is not an AudioSet-free
 codebook ablation. Link the finalized YT1B dataset as described above, and
 provide the usual `data/AudioSet` files for the three mixed runs.
+
+### ViT-L: 20% AudioSet / 80% YT1B, WSD for 2M steps
+
+`best_rq_2_2/yt1b/audioset_20_vit_l_wsd_2m` uses BEST-RQ-2.2-Large,
+BF16, four GPUs on one node, batch 64 per GPU (global 256), and 24 loader
+workers per GPU. The source percentages are sampling probabilities, not
+fixed subsets of either dataset. It retains the AudioSet-fitted codebook,
+80% masking, and AudioSet validation/test data.
+
+The shared trajectory warms up for 10,000 optimizer steps and then stays at
+the peak learning rate of `1e-4` until step 1,800,000. After that, the existing
+multi-target runner trains six independent cosine cooldown branches to `1e-7`:
+
+| Final model step | Stable fork step | Cooldown steps |
+| --- | --- | --- |
+| 100,000 | 90,000 | 10,000 |
+| 200,000 | 180,000 | 20,000 |
+| 300,000 | 270,000 | 30,000 |
+| 500,000 | 450,000 | 50,000 |
+| 1,000,000 | 900,000 | 100,000 |
+| 2,000,000 | 1,800,000 | 200,000 |
+
+This costs 2,210,000 optimizer updates overall, reusing the stable trajectory.
+The six final weight artifacts are written under `wsd_artifacts/final/` as
+`.safetensors` files with provenance sidecars. After all branches complete,
+the runner retains the latest full stable checkpoint and removes temporary
+branch checkpoints. Final cooled models are produced after the shared stable
+trajectory finishes, not as that trajectory crosses each target step.
+Validation is every 10,000 training batches; recovery checkpoints are every
+5,000 optimizer steps.
+
+Direct run on a four-GPU machine:
+
+```bash
+uv run src/train.py experiment=best_rq_2_2/yt1b/audioset_20_vit_l_wsd_2m
+```
+
+Matching 60-hour Jean Zay submission:
+
+```bash
+uv run slurm_scripts/submit.py best_rq_2_2/yt1b/audioset_20_vit_l_wsd_2m \
+    --gpus 4 --time 60:00:00
+```
+
+The launcher selects `qos_gpu_h100-t4` and allows 59h50m of training to leave
+shutdown time. Two million steps are the largest finished model's horizon,
+not a guarantee that all branches finish within one allocation. If interrupted
+by the time limit, resubmit the same command with `ckpt_path` set to the
+resumable checkpoint printed in the job log. Keep the whole WSD output
+directory: the runner reuses its fork checkpoints and skips completed targets.
+
+### ViT-L: 20% AudioSet / 80% YT1B, cosine decay for 2M steps
+
+`best_rq_2_2/yt1b/audioset_20_vit_l_cosine_2m` keeps the same model, source
+sampling probabilities, four-GPU DDP setup, BF16, global batch 256 (64 per GPU),
+and 24 loader workers per GPU. It uses one trajectory: 10,000 steps of linear
+warmup to `1e-4`, then cosine decay to `1e-7` at step 2,000,000.
+
+There are no intermediate milestone models or cooldown branches. Only the
+resumable `checkpoints/last.ckpt` is retained, overwritten every 5,000 optimizer
+steps and at training end. At 2M steps this is the final model, also exported
+as `last.safetensors`. Validation remains every 10,000 training batches.
+
+Direct run on a four-GPU machine:
+
+```bash
+uv run src/train.py experiment=best_rq_2_2/yt1b/audioset_20_vit_l_cosine_2m
+```
+
+Matching 60-hour Jean Zay submission:
+
+```bash
+uv run slurm_scripts/submit.py best_rq_2_2/yt1b/audioset_20_vit_l_cosine_2m \
+    --gpus 4 --time 60:00:00
+```
+
+The launcher allows 59h50m of training. If that is insufficient for 2M steps,
+resubmit with `ckpt_path=.../checkpoints/last.ckpt` pointing to the previous
+run's checkpoint. The resumed run continues the same cosine schedule.
 
 `data=audioset_yt1b` mixes sources per training sample. The ordered
 `source_names` and `weights` lists must have the same length; weights must be

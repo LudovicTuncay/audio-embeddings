@@ -649,6 +649,12 @@ class VisualizationCallback(Callback):
                 f"got {tuple(spec.shape)}"
             )
 
+        if getattr(spectrogram, "channels", None) is not None:
+            labels = list(spectrogram.channel_labels)
+            if len(labels) != spec.shape[0]:
+                labels = [f"Channel {index + 1}" for index in range(spec.shape[0])]
+            return spec.detach().float().cpu().numpy(), labels
+
         representation = str(getattr(spectrogram, "representation", "log_mel"))
         base_channels = int(getattr(spectrogram, "base_output_channels", 1))
         add_delta = bool(getattr(spectrogram, "add_delta", False))

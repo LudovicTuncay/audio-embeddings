@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import errno
+import io
 import json
+import subprocess
+import tarfile
 import time
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -13,6 +17,8 @@ pytest.importorskip("sklearn", reason="install the hear dependency group")
 
 import scripts.export_hear_checkpoint as export_cli
 import src.hear.export as hear_export
+import src.hear.wsd_config as wsd_config
+from omegaconf import OmegaConf
 from safetensors import safe_open
 from scripts.export_hear_checkpoint import build_parser
 from src.hear.export import export_wandb_run_artifact
@@ -196,7 +202,7 @@ def test_wandb_run_download_rejects_missing_export_inputs(tmp_path: Path) -> Non
     class IncompleteRun:
         name = "incomplete-run"
 
-        def files(self, *, names: list[str]):
+        def files(self, *, names: list[str] | None = None):
             return []
 
     class FakeApi:
@@ -282,6 +288,10 @@ def test_wandb_run_download_converts_last_ckpt_when_safetensors_is_missing(
         ("checkpoints/last.safetensors", None),
         ("checkpoints/last.safetensors", "checkpoints/last.ckpt"),
         ("checkpoints/best.safetensors", "checkpoints/best.safetensors"),
+        (
+            "checkpoints/last.safetensors",
+            "wsd_artifacts/final/target-000000010-fork-000000008-cooldown-000000002.safetensors",
+        ),
     ],
 )
 def test_wandb_export_reuses_an_existing_local_artifact(
@@ -388,3 +398,164 @@ def test_export_cli_downloads_wandb_run_then_exports_portable_bundle(
     assert captured["output_dir"] == tmp_path / "artifacts"
     assert captured["checkpoint_name"] == "checkpoints/last.safetensors"
     assert callable(captured["progress_callback"])
+
+
+WSD_CHECKPOINT = (
+    "wsd_artifacts/final/target-000000010-fork-000000008-cooldown-000000002.safetensors"
+)
+
+
+def _file_api(contents: dict[str, bytes]):
+    downloads = []
+
+    class File:
+        def __init__(self, name):
+            self.name = name
+            self.size = len(contents[name])
+
+        def download(self, root, **kwargs):
+            downloads.append(self.name)
+            path = Path(root) / self.name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(contents[self.name])
+            return path.open("rb")
+
+    class Run:
+        name = "tiny-wsd-target"
+        config = {"target_sample_rate": 16000}
+
+        def files(self, names=None):
+            return [File(name) for name in contents if names is None or name in names]
+
+    return SimpleNamespace(run=lambda path: Run()), downloads
+
+
+@pytest.fixture
+def archived_wsd_metadata(monkeypatch):
+    # A minimal historical Hydra tree, deliberately independent of today's presets.
+    historical_config = {
+        "paths": {"root_dir": "unused"},
+        "model": {
+            "_target_": "historical.Model",
+            "lr_scheduler": {
+                "type": "warmup_stable_decay",
+                "warmup_steps": 2,
+                "target_steps": [10],
+                "cooldown_steps": 2,
+            },
+            "sample_rate": "${data.target_sample_rate}",
+        },
+        "trainer": {"max_steps": 100},
+        "data": {"target_sample_rate": 8000},
+    }
+    archive_bytes = io.BytesIO()
+    with tarfile.open(fileobj=archive_bytes, mode="w") as archive:
+        for name, payload in {
+            "configs/train.yaml": OmegaConf.to_yaml(historical_config),
+            "configs/experiment/tiny.yaml": "# @package _global_\n{}\n",
+        }.items():
+            data = payload.encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+
+    def archive_run(command, **kwargs):
+        assert command == ["git", "archive", "a" * 40, "configs"]
+        return subprocess.CompletedProcess(command, 0, archive_bytes.getvalue())
+
+    monkeypatch.setattr(wsd_config.subprocess, "run", archive_run)
+    return json.dumps(
+        {
+            "git": {"commit": "a" * 40},
+            "args": ["+experiment=tiny"],
+        }
+    ).encode()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_wsd_download_selects_final_and_recovers_legacy_config(
+    tmp_path,
+    archived_wsd_metadata,
+    legacy,
+    explicit,
+):
+    contents = {
+        WSD_CHECKPOINT: b"weights",
+        "wandb-metadata.json": archived_wsd_metadata,
+        ".hydra/config.yaml": b"" if legacy else b"model: {source: uploaded}\n",
+        ".hydra/overrides.yaml": b"" if legacy else b"[]\n",
+        "media/audio.wav": b"not-needed",
+    }
+    api, downloads = _file_api(contents)
+    result = download_wandb_training_run(
+        "team/project/run",
+        tmp_path,
+        api=api,
+        checkpoint_name=WSD_CHECKPOINT if explicit else "checkpoints/last.safetensors",
+    )
+    assert result.checkpoint_path == tmp_path / WSD_CHECKPOINT
+    assert result.source_checkpoint_name == WSD_CHECKPOINT
+    assert "media/audio.wav" not in downloads
+    config = OmegaConf.load(tmp_path / ".hydra/config.yaml")
+    if legacy:
+        assert downloads == ["wandb-metadata.json", WSD_CHECKPOINT]
+        assert config.model._target_ == "historical.Model"
+        assert config.model.sample_rate == 16000
+        assert config.trainer.max_steps == 10
+        assert config.model.lr_scheduler.decay_start_step == 8
+        assert config.config_recovery.git_revision == "a" * 40
+        assert OmegaConf.load(tmp_path / ".hydra/overrides.yaml") == [
+            "+experiment=tiny"
+        ]
+    else:
+        assert config.model.source == "uploaded"
+        assert "wandb-metadata.json" not in downloads
+
+
+def test_wsd_download_rejects_ambiguous_final_checkpoints(tmp_path):
+    api, downloads = _file_api(
+        {
+            WSD_CHECKPOINT: b"weights",
+            WSD_CHECKPOINT.replace("target-000000010", "target-000000020"): b"weights",
+        }
+    )
+    with pytest.raises(ValueError, match="--wandb-checkpoint"):
+        download_wandb_training_run("team/project/run", tmp_path, api=api)
+    assert not downloads
+
+
+def test_wsd_recovery_rejects_wrong_plan_before_downloading_weights(
+    tmp_path,
+    archived_wsd_metadata,
+):
+    api, downloads = _file_api(
+        {
+            WSD_CHECKPOINT.replace("fork-000000008", "fork-000000007"): b"weights",
+            "wandb-metadata.json": archived_wsd_metadata,
+        }
+    )
+    with pytest.raises(ValueError, match="does not match"):
+        download_wandb_training_run("team/project/run", tmp_path, api=api)
+    assert downloads == ["wandb-metadata.json"]
+
+
+def test_wsd_recovery_requires_recorded_git_history(
+    tmp_path,
+    archived_wsd_metadata,
+    monkeypatch,
+):
+    api, downloads = _file_api(
+        {
+            WSD_CHECKPOINT: b"weights",
+            "wandb-metadata.json": archived_wsd_metadata,
+        }
+    )
+    monkeypatch.setattr(
+        wsd_config.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args, 1, b""),
+    )
+    with pytest.raises(ValueError, match="must be available locally"):
+        download_wandb_training_run("team/project/run", tmp_path, api=api)
+    assert downloads == ["wandb-metadata.json"]

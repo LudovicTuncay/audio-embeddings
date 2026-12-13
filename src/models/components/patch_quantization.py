@@ -82,9 +82,16 @@ def extract_spectrogram_patches(
     if spec.ndim != 4:
         raise ValueError(f"Expected spectrogram [B, C, F, T], got {tuple(spec.shape)}")
 
-    patch_size_tuple = (int(patch_size[0]), int(patch_size[1]))
-    patches = F.unfold(spec, kernel_size=patch_size_tuple, stride=patch_size_tuple)
-    return patches.transpose(1, 2)
+    patch_h, patch_w = int(patch_size[0]), int(patch_size[1])
+    batch, channels, height, width = spec.shape
+    grid_h, grid_w = height // patch_h, width // patch_w
+    # Same layout as F.unfold(stride=kernel).transpose(1, 2) — patches row-major,
+    # features ordered (C, kh, kw) — without im2col's per-element gather.
+    spec = spec[..., : grid_h * patch_h, : grid_w * patch_w]
+    patches = spec.reshape(batch, channels, grid_h, patch_h, grid_w, patch_w)
+    return patches.permute(0, 2, 4, 1, 3, 5).reshape(
+        batch, grid_h * grid_w, channels * patch_h * patch_w
+    )
 
 
 def patch_energy(patches: torch.Tensor) -> torch.Tensor:

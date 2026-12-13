@@ -2,6 +2,9 @@ _target_: src.data.audioset_datamodule.AudioSetDataModule
 data_dir: ${paths.data_dir}/AudioSet
 batch_size: ${oc.select:experiment_batch_size,64}
 num_workers: ${oc.select:experiment_num_workers,4}
+# Applies to the initial sanity check, epoch validation, and final testing.
+# Evaluation is short; avoid starting a full training-sized worker pool.
+eval_num_workers: 1
 pin_memory: True
 persistent_workers: False
 train_h5: full_unbal_bal_train_wav.h5

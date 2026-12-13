@@ -6,8 +6,12 @@ repository. Both local folders and Hub model IDs use the same API.
 
 ## Published models
 
-All six models are available under MIT with 768-dimensional embeddings and the
-same Transformers loading API. Set `model_name` to any repository ID below.
+The six [BEST-RQ-2.3 checkpoints](../README.md#hugging-face-loading-and-fine-tuning)
+use the same Transformers API as the earlier MIT releases below. Their embedding
+dimensions range from 192 to 1,024. Keep `native_one_phase` for the supplied
+frame and clip whitening transforms. Other extraction presets bypass whitening.
+
+The earlier encoders below produce 768-dimensional embeddings.
 
 | Model repository | Source | Training-step evidence |
 | --- | --- | --- |
@@ -21,7 +25,7 @@ same Transformers loading API. Set `model_name` to any repository ID below.
 Audio-JEPA-base uses 16 kHz audio and 200,000 training steps. It is a newer variant,
 not an exact reproduction of the ICME model, which used 32 kHz audio and 100,000
 steps. The original remains at [ltuncay/Audio-JEPA](https://huggingface.co/ltuncay/Audio-JEPA).
-The author reports better results for the newer checkpoint; the README's Audio-JEPA
+The newer checkpoint performs better; the README's Audio-JEPA
 scores refer to this run. Its saved `audio_jepa/baseline` experiment matches the
 current `configs/experiment/audio_jepa/audioset/default.yaml` recipe, so no duplicate
 recipe is needed.
@@ -115,14 +119,19 @@ batching unequal lengths. The model removes padding before feature computation,
 then processes each clip separately, so padding cannot change its normalization
 or context windows. This favors correctness over maximum batched throughput.
 
-Exports default to HEAR's `overlap50_two_phase` extraction. Long clips use context
-windows with weighted overlap fusion; spectrogram frequency patches are averaged
-into time embeddings. Clip embeddings average the mean of each phase. Consequently,
-`pooler_output` is not necessarily a naive mean of `last_hidden_state`, and frame
-embeddings are not the raw frequency-time transformer token grid.
+Exports default to `native_one_phase` extraction: no context-window overlap
+and a single encoding phase. Long clips use consecutive, non-overlapping context
+windows; spectrogram frequency patches are averaged into time embeddings. Clip
+embeddings average the valid frames before any whitening. Frame embeddings are not the raw
+frequency-time transformer token grid.
 
 Choose another policy when exporting, for example
-`--extraction-preset native_one_phase`. The policy is stored in `config.json`.
+`--extraction-preset overlap50_one_phase` (50% overlap) or
+`--extraction-preset overlap50_two_phase` (opt-in second phase). The policy is stored
+in `config.json`, so existing exports retain their saved policy. To disable the
+overlap and second phase for an existing loaded model, set
+`model.config.extraction_preset = "native_one_phase"`; save the model again to
+persist the change. Published exports need their `config.json` updated as well.
 Spectrogram models require more than half an FFT window of audio for reflection
 padding. The model gives the minimum sample count when rejecting shorter clips.
 
