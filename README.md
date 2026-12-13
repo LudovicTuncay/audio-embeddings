@@ -105,6 +105,16 @@ and k-NN aggregates, excluding unavailable tasks separately for each method.
 The earlier rows retain previously reported scores. Extraction and evaluation
 settings differ across runs, so this is not a controlled training-duration ablation.
 
+**X-ARES k-NN normalization bug.** The [upstream implementation](https://github.com/jimbozhang/xares/blob/4434d00f64f532a431f6719e0b804fe3b436af1c/src/xares/trainer.py#L266)
+transposes the training embeddings before L2 normalization. With shape
+`[features, clips]`, `dim=1` normalizes across clips. To compute cosine
+similarities, normalize each clip across its features **before** transposing.
+Replace line 266 in `src/xares/trainer.py` with this line:
+
+```python
+self.train_features = normalize(train_features.to(self.device), dim=1, p=2).T
+```
+
 Audio-JEPA scores come from W&B run
 [`jp6l70l6`](https://wandb.ai/tuncay-ludovic/audio%20embeddings/runs/jp6l70l6).
 Its saved `audio_jepa/baseline` configuration matches the current
